@@ -1,0 +1,13 @@
+* text=auto eol=lf
+
+*.bat  text eol=crlf
+*.ps1  text eol=crlf
+*.iss  text eol=crlf
+
+*.wav  binary
+*.aif  binary
+*.aiff binary
+*.flac binary
+*.png  binary
+*.ttf  binary
+*.otf  binary

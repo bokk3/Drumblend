@@ -1,0 +1,19 @@
+# Build output
+/build*/
+/out/
+/cmake-build-*/
+
+# IDEs
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+CMakeUserPresets.json
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local test data (real client recordings are never committed)
+/test-data/

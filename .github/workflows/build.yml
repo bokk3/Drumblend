@@ -37,21 +37,53 @@ jobs:
         include:
           - name: Windows
             os: windows-latest
-            configure: cmake -S . -B build -A x64
+            # Ninja needs the MSVC environment; name cl explicitly so CMake doesn't pick another compiler on PATH.
+            configure: -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
           - name: macOS
             os: macos-latest
-            configure: cmake -S . -B build -G Xcode
+            configure: -DCMAKE_OBJC_COMPILER_LAUNCHER=ccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache
     runs-on: ${{ matrix.os }}
+    env:
+      # Release tags build what ships: Universal binaries with LTO. Everything else builds the runner's own
+      # architecture without LTO, which is several times faster and tests the same code.
+      RELEASE_BUILD: ${{ startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: true
 
+      - uses: seanmiddleditch/gha-setup-ninja@v6
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+
+      - name: ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ${{ matrix.name }}-${{ env.RELEASE_BUILD == 'true' && 'release' || 'ci' }}
+          max-size: 1G
+
       - name: Configure
-        run: ${{ matrix.configure }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Plain string, not an array: macOS ships bash 3.2, where an empty array trips `set -u`.
+          extra=""
+          if [[ "${RELEASE_BUILD}" != "true" ]]; then
+            extra="-DDRUMBLEND_LTO=OFF"
+            if [[ "${RUNNER_OS}" == "macOS" ]]; then extra="${extra} -DCMAKE_OSX_ARCHITECTURES=arm64"; fi
+          fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            ${{ matrix.configure }} ${extra}
 
       - name: Build
-        run: cmake --build build --config ${{ env.BUILD_TYPE }} --parallel 4
+        run: cmake --build build --config ${{ env.BUILD_TYPE }}
+
+      - name: ccache statistics
+        run: ccache --show-stats
 
       - name: Unit tests
         run: ctest --test-dir build -C ${{ env.BUILD_TYPE }} --output-on-failure

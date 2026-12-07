@@ -16,6 +16,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(DRUMBLEND_COPY_PLUGIN "Copy built plug-ins to the system plug-in folders after building" OFF)
 option(DRUMBLEND_BUILD_TESTS "Build the unit tests" ON)
+# Link-time optimisation of the plug-in in Release builds. Slow to link; CI turns it off except for release tags.
+option(DRUMBLEND_LTO "Link-time optimisation for the plug-in (Release)" ON)
 set(DRUMBLEND_VST3_COPY_DIR "" CACHE PATH
     "Optional VST3 destination for DRUMBLEND_COPY_PLUGIN, e.g. a user-writable folder the DAW scans")
 
@@ -39,6 +41,8 @@ set(DRUMBLEND_JUCE_DEFINITIONS
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_STRICT_REFCOUNTEDPOINTER=1
+    # JUCE 9 bundles libwebp in juce_graphics; we never load WebP images, and it is 10 extra C files per target.
+    JUCE_USE_WEBP=0
     # Import reads WAV/AIFF/FLAC only (SPEC IMP-07): fewer decoders = less attack surface for untrusted files.
     JUCE_USE_FLAC=1
     JUCE_USE_OGGVORBIS=0
@@ -146,8 +150,11 @@ target_link_libraries(DrumBlend
         drumblend_core
     PUBLIC
         juce::juce_recommended_config_flags
-        juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
+
+if(DRUMBLEND_LTO)
+    target_link_libraries(DrumBlend PUBLIC juce::juce_recommended_lto_flags)
+endif()
 
 drumblend_strict_warnings(${DRUMBLEND_LIBRARY_SOURCES} ${DRUMBLEND_CORE_SOURCES} source/PluginEntry.cpp)
 

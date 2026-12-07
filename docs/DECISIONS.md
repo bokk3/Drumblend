@@ -132,3 +132,8 @@ Decisions taken where the spec was silent, ambiguous or had to change. Newest at
 
 ## D-0023 — Moved out of M2
 - Velocity-layer crossfade (VEL-13, a Should) moves to M3 together with the per-layer blends. MIDI learn (ENG-23) moves to M6 (state & workflow). Memory fallbacks (MEM-09) stay with M7.
+
+## D-0024 — Fast CI builds; full release builds only on tags
+- Context: The macOS CI job took ~15 minutes: a Universal build compiles everything twice, LTO links each binary slowly, JUCE is compiled once per target (D-0002), JUCE 9 builds libwebp by default, and nothing was cached.
+- Decision: `JUCE_USE_WEBP=0` (we never load WebP). New option `DRUMBLEND_LTO` (default `ON`). CI uses Ninja + ccache (cache kept between runs). Pushes and pull requests build the runner's own architecture without LTO; tags `v*` build Universal + LTO, i.e. the binaries we ship. Compiling JUCE once for all targets is a possible later step.
+- Spec refs: §16 (build & CI)

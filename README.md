@@ -81,6 +81,7 @@ CMake options:
 | `DRUMBLEND_COPY_PLUGIN` | `OFF` | Copy the plug-ins into a plug-in folder after each build |
 | `DRUMBLEND_VST3_COPY_DIR` | (system folder) | Where the VST3 is copied |
 | `DRUMBLEND_BUILD_TESTS` | `ON` | Build the Catch2 tests |
+| `DRUMBLEND_LTO` | `ON` | Link-time optimisation of the plug-in in Release builds (slow links; CI turns it off except for release tags) |
 
 On Windows the system VST3 folder needs admin rights. For local testing, copy to a per-user folder and add it to the DAW's plug-in search paths (FL Studio: *Options → Manage plugins → Plugin search paths*):
 
@@ -113,7 +114,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 52 test cases cover parameters, bus layouts, state, manifests, analysis DSP, naming patterns, mic/layer setup, the import pipeline end to end (T-IMP-0…8) and the engine (T-NULL-1, T-BLOCK-1, T-MIDI-1, T-RR-1, T-CLICK-1, T-RT-1, alignment, velocity, round robins, interpolation, snapshot reclamation). The full run takes about a minute. A CPU benchmark is available as a hidden test: `DrumBlendTests "[.benchmark]"`.
 
-CI (`.github/workflows/build.yml`) builds Windows and macOS, runs the tests, pluginval (strictness 10) and auval, checks formatting with clang-format 21.1.8, and uploads the plug-ins and the CLI as artefacts. It runs once the repository is on GitHub.
+CI (`.github/workflows/build.yml`) builds Windows and macOS, runs the tests, pluginval (strictness 10) and auval, checks formatting with clang-format 21.1.8, and uploads the plug-ins and the CLI as artefacts. Pushes and pull requests build quickly: Ninja + ccache, the runner's own architecture only (arm64 on macOS), no LTO. Release tags (`v*`) build what ships: Universal macOS binaries with LTO (D-0024).
 
 ## Code style
 

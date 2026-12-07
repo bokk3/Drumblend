@@ -1,6 +1,55 @@
 # DrumBlend
 
-Multi-mic drum sampler (VST3 + AU + Standalone) built with JUCE. Working title; see `SPEC.md` for the full specification and `docs/DECISIONS.md` for decisions taken during the build.
+A multi-mic drum sampler plug-in built with JUCE. Users import their own drum recordings, where every hit was captured by several microphones at several velocities. They then play them per MIDI note and blend the microphones freely (100 % condenser, 50/50 ribbon + dynamic, …), with the phase relationships between the mics kept intact.
+
+*Working title. Product name, company and plug-in codes are placeholders until branding is decided (see `docs/DECISIONS.md` D-0005).*
+
+| | |
+|---|---|
+| Formats | VST3 (Windows x64, macOS Universal), AU v2 (macOS — required for Logic Pro), Standalone |
+| Target hosts | Logic Pro, FL Studio (Windows + macOS) |
+| Framework | JUCE 9.0.6, C++20, CMake |
+| Specification | [`SPEC.md`](SPEC.md) |
+
+## Status
+
+| Milestone | State | What it contains |
+|---|---|---|
+| M0 Skeleton | ✅ done | Plug-in shell (silent), 313 automatable parameters, 16 outputs, state save/restore, CI workflow |
+| M1 Import core | ✅ done | Complete import pipeline + `drumblend-import` CLI: naming detection, mic and velocity-layer configuration, 18 checks with phase-safe fixes, calibration, transactional library writer |
+| M2 Core engine | next | Sample-locked multi-mic playback, velocity layers, round robins, choke groups |
+| M3–M8 | planned | Mic blend & phase, mixer, GUI, Import Wizard, state & presets, memory, release |
+
+Not verified yet: the macOS / AU build (no Mac CI run so far) and imports of real client recordings. See [`docs/HOST_TESTS.md`](docs/HOST_TESTS.md).
+
+## Documentation
+
+| Document | For |
+|---|---|
+| [`SPEC.md`](SPEC.md) | The full product and build specification (requirements with IDs like `IMP-04`, `QA-02`) |
+| [`docs/IMPORT.md`](docs/IMPORT.md) | How importing works: naming patterns, mics, velocity layers, every check and fix, profiles, output |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Code structure, build targets, data flow, threading, tests |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Decisions taken where the spec was silent or had to change |
+| [`docs/HOST_TESTS.md`](docs/HOST_TESTS.md) | Manual DAW test checklist and log |
+
+## Quick start
+
+```
+git clone --recurse-submodules <repo-url> drumblend
+cd drumblend
+cmake -S . -B build -G "Visual Studio 18 2026" -A x64      # macOS: -G Xcode
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+```
+
+Then try the importer on a synthetic library (no recordings needed):
+
+```
+build\drumblend-import_artefacts\Release\drumblend-import.exe demo demo-src
+build\drumblend-import_artefacts\Release\drumblend-import.exe import demo-src --out demo-lib
+```
+
+Open `demo-lib/import-report.html` to see what was measured.
 
 ## Requirements
 
@@ -10,73 +59,80 @@ Multi-mic drum sampler (VST3 + AU + Standalone) built with JUCE. Working title; 
 | CMake | 3.25+ | 3.25+ |
 | Git | with submodules | with submodules |
 
-## Getting the code
+JUCE 9.0.6 and Catch2 v3.16.1 are pinned as shallow submodules in `external/`. In an existing clone: `git submodule update --init --depth 1`.
 
-```
-git clone --recurse-submodules <repo-url> drumblend
-# or, in an existing clone:
-git submodule update --init --depth 1
-```
+## Building
 
-JUCE 9.0.6 and Catch2 v3.16.1 are pinned as submodules in `external/`.
+| Target | Output (`build/…_artefacts/Release/`) |
+|---|---|
+| `DrumBlend_VST3`, `DrumBlend_AU`, `DrumBlend_Standalone` | `DrumBlend_artefacts/Release/{VST3,AU,Standalone}` (AU on macOS only) |
+| `drumblend-import` | `drumblend-import_artefacts/Release/drumblend-import(.exe)` |
+| `DrumBlendTests` | `DrumBlendTests_artefacts/Release/DrumBlendTests(.exe)` |
 
-## Build
+macOS builds are Universal (arm64 + x86_64), minimum macOS 11. Windows builds use the static CRT, so no Visual C++ redistributable is needed.
 
-Windows (Visual Studio 2026):
+CMake options:
 
-```
-cmake -S . -B build -G "Visual Studio 18 2026" -A x64
-cmake --build build --config Release --parallel
-```
+| Option | Default | Meaning |
+|---|---|---|
+| `DRUMBLEND_COPY_PLUGIN` | `OFF` | Copy the plug-ins into a plug-in folder after each build |
+| `DRUMBLEND_VST3_COPY_DIR` | (system folder) | Where the VST3 is copied |
+| `DRUMBLEND_BUILD_TESTS` | `ON` | Build the Catch2 tests |
 
-macOS (Universal arm64 + x86_64):
-
-```
-cmake -S . -B build -G Xcode
-cmake --build build --config Release --parallel
-```
-
-Artefacts land in `build/DrumBlend_artefacts/Release/{VST3,AU,Standalone}`.
-
-To copy the plug-ins into the plug-in folders after each build, configure with `-DDRUMBLEND_COPY_PLUGIN=ON`. On Windows the system VST3 folder needs admin rights; use a user-writable folder instead and add it to the DAW's plug-in search paths (FL Studio: *Options → Manage plugins → Plugin search paths*):
+On Windows the system VST3 folder needs admin rights. For local testing, copy to a per-user folder and add it to the DAW's plug-in search paths (FL Studio: *Options → Manage plugins → Plugin search paths*):
 
 ```
 cmake -S . -B build -DDRUMBLEND_COPY_PLUGIN=ON -DDRUMBLEND_VST3_COPY_DIR="%LOCALAPPDATA%/Programs/Common/VST3"
 ```
 
-## Importing a library (command line)
+## Importing recordings
 
-The import pipeline (SPEC §6.5–6.13) is available as `drumblend-import` (`build/drumblend-import_artefacts/Release/`). The Import Wizard in the plug-in (M5b) uses the same code.
+The plug-in ships without samples: every user imports their own recordings. Until the Import Wizard lands in the plug-in (M5b), the same pipeline runs from the command line:
 
 ```
-# 1. Let it recognise the naming and suggest the microphones; writes an editable profile
+# 1. Recognise the naming, suggest the mics, write an editable profile
 drumblend-import detect "D:\Recordings\Session A" --write-profile sessionA.dbimport
 
-# 2. Dry run: all checks and measurements, nothing written; open the HTML report
+# 2. Dry run: every check and measurement, nothing written
 drumblend-import validate "D:\Recordings\Session A" --profile sessionA.dbimport --report report.html
 
-# 3. Import (reference in place, or --mode consolidate [--sample-rate 48000])
+# 3. Import (reference the originals in place, or --mode consolidate [--sample-rate 48000])
 drumblend-import import "D:\Recordings\Session A" --out "D:\DrumBlend Libraries\Session A" --profile sessionA.dbimport
 ```
 
-Errors (e.g. QA-02 "timing between the mics changes from hit to hit") always need a decision: `--fix QA-02=resync`, a `"fixes"` entry in the profile, or `--apply-recommended all`. Warnings get their recommended fix automatically. Every check and every fix is listed in `import-report.html` inside the library.
+Source files are never modified. Errors need an explicit decision (`--fix QA-02=resync`, a `"fixes"` entry in the profile, or `--apply-recommended all`); warnings get their recommended fix automatically. Full guide: [`docs/IMPORT.md`](docs/IMPORT.md).
 
-Try it without real recordings: `drumblend-import demo <folder> [--break individually-trimmed]` writes a synthetic multi-mic library, optionally with one deliberate editing mistake (see `--help` for the list).
-
-## Tests
+## Tests and CI
 
 ```
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-CI (`.github/workflows/build.yml`) builds Windows + macOS, runs the unit tests, pluginval (strictness 10) and auval.
+40 test cases cover parameters, bus layouts, state, manifests, analysis DSP, naming patterns, mic/layer setup and the import pipeline end to end (T-IMP-0…8, one synthetic fixture per check). The import tests take about a minute.
 
-## Layout
+CI (`.github/workflows/build.yml`) builds Windows and macOS, runs the tests, pluginval (strictness 10) and auval, checks formatting with clang-format 21.1.8, and uploads the plug-ins and the CLI as artefacts. It runs once the repository is on GitHub.
+
+## Code style
+
+- Formatting: `.clang-format` (JUCE-like, Allman braces, 120 columns). CI fails on unformatted code.
+- Warnings are errors in our own sources (`/W4 /WX` on MSVC, JUCE's recommended clang warnings + `-Werror` on macOS), not in JUCE.
+- Real-time rules for the audio thread: SPEC §15.1.
+- Decisions that deviate from or add to the spec go into `docs/DECISIONS.md`.
+
+## Repository layout
 
 ```
-source/          product code (processor, editor, state, later engine/library/import)
-tests/           Catch2 unit tests
-docs/            DECISIONS.md, HOST_TESTS.md
-external/        JUCE, Catch2 (submodules)
-cmake/           helper scripts
+source/
+  PluginProcessor, PluginEditor, PluginEntry   plug-in shell
+  state/        automatable parameters
+  gui/          design tokens (Theme.h)
+  library/      library model, JSON manifests, safe names
+  dsp/          offline analysis DSP: loudness, onset, lag estimation, resampler
+  import/       import pipeline (scan, map, mics, layers, analysis, checks, writer, report, demo generator)
+  util/         small helpers
+tools/drumblend-import/   command-line importer
+tests/          Catch2 tests
+docs/           guides and decision log
+external/       JUCE, Catch2 (submodules)
+cmake/          version from git tags
 ```

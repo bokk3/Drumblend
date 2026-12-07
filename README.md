@@ -35,6 +35,7 @@ The macOS build, AU validation (auval) and pluginval pass in CI. Not verified ye
 | [`SPEC.md`](SPEC.md) | The full product and build specification (requirements with IDs like `IMP-04`, `QA-02`) |
 | [`docs/IMPORT.md`](docs/IMPORT.md) | How importing works: naming patterns, mics, velocity layers, every check and fix, profiles, output |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Code structure, build targets, data flow, threading, tests |
+| [`docs/SCREENSHOTS.md`](docs/SCREENSHOTS.md) | Every view of the editor, rendered by the test suite |
 | [`docs/DECISIONS.md`](docs/DECISIONS.md) | Decisions taken where the spec was silent or had to change |
 | [`docs/HOST_TESTS.md`](docs/HOST_TESTS.md) | Manual DAW test checklist and log |
 

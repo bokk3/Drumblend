@@ -14,6 +14,7 @@ PointerAlignment: Left
 ReferenceAlignment: Left
 SpaceBeforeParens: NonEmptyParentheses
 SpaceAfterLogicalNot: true
+IndentCaseLabels: true
 Cpp11BracedListStyle: false
 SpaceBeforeCpp11BracedList: true
 BreakConstructorInitializers: BeforeComma

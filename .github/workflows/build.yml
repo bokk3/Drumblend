@@ -87,4 +87,5 @@ jobs:
             build/${{ env.PLUGIN_NAME }}_artefacts/${{ env.BUILD_TYPE }}/VST3
             build/${{ env.PLUGIN_NAME }}_artefacts/${{ env.BUILD_TYPE }}/AU
             build/${{ env.PLUGIN_NAME }}_artefacts/${{ env.BUILD_TYPE }}/Standalone
+            build/drumblend-import_artefacts/${{ env.BUILD_TYPE }}
           if-no-files-found: ignore

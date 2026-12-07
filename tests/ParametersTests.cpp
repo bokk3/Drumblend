@@ -57,7 +57,7 @@ TEST_CASE ("Fader taper: -inf at bottom, 0 dB at 75 %, max at top", "[params][fa
 {
     using namespace params;
 
-    CHECK (faderPositionToDb (0.0f, 12.0f) == faderMinDb);
+    CHECK (juce::exactlyEqual (faderPositionToDb (0.0f, 12.0f), faderMinDb));
     CHECK (faderPositionToDb (0.75f, 12.0f) == Catch::Approx (0.0f));
     CHECK (faderPositionToDb (1.0f, 12.0f) == Catch::Approx (12.0f));
     CHECK (faderPositionToDb (1.0f, 6.0f) == Catch::Approx (6.0f));

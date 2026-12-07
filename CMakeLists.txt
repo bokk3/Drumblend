@@ -46,8 +46,43 @@ set(DRUMBLEND_JUCE_DEFINITIONS
     JUCE_USE_WINDOWS_MEDIA_FORMAT=0)
 
 # ---------------------------------------------------------------------------------------------------------------------
-# drumblend_core: all product code that is independent of the plug-in format. Compiled into the plug-in, the unit
-# tests and (later) the import CLI. INTERFACE so every consumer compiles it with its own JUCE context (DECISIONS D-0002).
+# Product code is split into INTERFACE libraries, so every consumer compiles it with its own JUCE context
+# (DECISIONS D-0002):
+#   drumblend_library  library model, analysis DSP, import pipeline   -> plug-in, tests, drumblend-import CLI
+#   drumblend_core     processor, editor, parameters (+ library)      -> plug-in, tests
+set(DRUMBLEND_LIBRARY_SOURCES
+    source/library/LibraryModel.cpp
+    source/library/ManifestJson.cpp
+    source/library/SafeNames.cpp
+    source/dsp/AnalysisDsp.cpp
+    source/dsp/LagEstimator.cpp
+    source/dsp/OfflineResampler.cpp
+    source/import/ImportTypes.cpp
+    source/import/SourceScanner.cpp
+    source/import/TokenPattern.cpp
+    source/import/PatternDetector.cpp
+    source/import/MicSetup.cpp
+    source/import/LayerSetup.cpp
+    source/import/ImportProfile.cpp
+    source/import/ImportPlan.cpp
+    source/import/HitAnalyzer.cpp
+    source/import/ImportAnalysis.cpp
+    source/import/LibraryWriter.cpp
+    source/import/ImportReport.cpp
+    source/import/Importer.cpp
+    source/import/DemoLibrary.cpp)
+
+add_library(drumblend_library INTERFACE)
+target_sources(drumblend_library INTERFACE ${DRUMBLEND_LIBRARY_SOURCES})
+target_include_directories(drumblend_library INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/source"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_compile_definitions(drumblend_library INTERFACE ${DRUMBLEND_JUCE_DEFINITIONS})
+target_link_libraries(drumblend_library INTERFACE
+    juce::juce_audio_formats
+    juce::juce_cryptography
+    juce::juce_graphics)
+
 set(DRUMBLEND_CORE_SOURCES
     source/PluginProcessor.cpp
     source/PluginEditor.cpp
@@ -55,11 +90,8 @@ set(DRUMBLEND_CORE_SOURCES
 
 add_library(drumblend_core INTERFACE)
 target_sources(drumblend_core INTERFACE ${DRUMBLEND_CORE_SOURCES})
-target_include_directories(drumblend_core INTERFACE
-    "${CMAKE_CURRENT_SOURCE_DIR}/source"
-    "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_compile_definitions(drumblend_core INTERFACE ${DRUMBLEND_JUCE_DEFINITIONS})
 target_link_libraries(drumblend_core INTERFACE
+    drumblend_library
     juce::juce_audio_utils
     juce::juce_dsp)
 
@@ -109,7 +141,19 @@ target_link_libraries(DrumBlend
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
 
-drumblend_strict_warnings(${DRUMBLEND_CORE_SOURCES} source/PluginEntry.cpp)
+drumblend_strict_warnings(${DRUMBLEND_LIBRARY_SOURCES} ${DRUMBLEND_CORE_SOURCES} source/PluginEntry.cpp)
+
+# ---------------------------------------------------------------------------------------------------------------------
+# drumblend-import: command-line import (SPEC IMP-15). Power users, batch imports, and our own CI.
+juce_add_console_app(drumblend-import PRODUCT_NAME "drumblend-import")
+target_sources(drumblend-import PRIVATE tools/drumblend-import/Main.cpp)
+target_compile_definitions(drumblend-import PRIVATE ${DRUMBLEND_JUCE_DEFINITIONS})
+target_link_libraries(drumblend-import
+    PRIVATE
+        drumblend_library
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags)
+drumblend_strict_warnings(tools/drumblend-import/Main.cpp)
 
 # ---------------------------------------------------------------------------------------------------------------------
 if(DRUMBLEND_BUILD_TESTS)
@@ -118,7 +162,11 @@ if(DRUMBLEND_BUILD_TESTS)
     set(DRUMBLEND_TEST_SOURCES
         tests/JuceTestEnvironment.cpp
         tests/ParametersTests.cpp
-        tests/ProcessorTests.cpp)
+        tests/ProcessorTests.cpp
+        tests/ManifestTests.cpp
+        tests/DspTests.cpp
+        tests/MappingTests.cpp
+        tests/ImportTests.cpp)
 
     juce_add_console_app(DrumBlendTests PRODUCT_NAME "DrumBlendTests")
     target_sources(DrumBlendTests PRIVATE ${DRUMBLEND_TEST_SOURCES})

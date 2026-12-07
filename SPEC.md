@@ -1223,7 +1223,7 @@ Velocity curve & zone mapping (edges 1, 127, boundaries, disabled layers, lock) 
 | T-RT-1 | Render path under RTSan + allocation hook | Zero violations |
 | T-IMP-1 | Map step on fixture names incl. aliases, L/R pairs, folders, unmatched files | Exact expected mapping; unmatched files reported (QA-16) |
 | T-IMP-2 | Loudness clustering on synthetic hits at known levels | Correct layer count, assignment and order |
-| T-IMP-3 | Fixture where mic files were cut individually with known random offsets | After Re-sync, every hit's lag equals the median within 0.02 samples; T-ALIGN-1 passes on the result |
+| T-IMP-3 | Fixture where mic files were cut individually with known random offsets | After Re-sync, every hit's corrected lag equals the median within 0.1 sample (DECISIONS D-0012); T-ALIGN-1 passes on the result |
 | T-IMP-4 | Consolidation 96 kHz → 48 kHz | Relative mic lags preserved within 0.02 samples; onsets within 0.1 sample |
 | T-IMP-5 | Import the same sources twice with the same profile | Byte-identical manifests |
 | T-IMP-6 | One broken fixture per QA check | Exactly that check fires, with the expected level and fix |

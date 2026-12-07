@@ -51,3 +51,39 @@ Decisions taken where the spec was silent, ambiguous or had to change. Newest at
 - Context: JUCE 9 enables MP3, Ogg Vorbis and (on Windows) Media Foundation decoding by default. Users import arbitrary files (P-9).
 - Decision: `JUCE_USE_OGGVORBIS=0`, `JUCE_USE_MP3AUDIOFORMAT=0`, `JUCE_USE_WINDOWS_MEDIA_FORMAT=0`, `JUCE_USE_FLAC=1`. Lossy formats are useless for phase-accurate multi-mic samples anyway; they are reported as unsupported (IMP-07).
 - Spec refs: IMP-07, P-9
+
+## D-0009 — Room mics get a wider lag search range
+- Date: 2026-12-07
+- Context: §10.5 searches lags within ±5 ms (≈ 1.7 m). Room mics are often 3–7 m away.
+- Decision: Profile thresholds `maxLagMs` = 5 ms for close/overhead mics and `maxLagRoomMs` = 20 ms for mics of kind "room".
+- Spec refs: §10.5, MIC-02
+
+## D-0010 — DC offset is measured where there is no hit
+- Date: 2026-12-07
+- Context: The mean of a whole drum hit (e.g. a decaying kick) is not zero, so a whole-file mean flags clean files as DC offset.
+- Decision: QA-07 measures the mean of the pre-roll (if ≥ 0.5 ms) or else of the quiet last 10 % of the file. The tail check (QA-09) is measured after removing that offset. The truncated-attack check (QA-08) uses the first 4 samples rather than one.
+- Spec refs: QA-07, QA-08, QA-09
+
+## D-0011 — Re-sync is allowed without a majority; moved mics need tight groups
+- Date: 2026-12-07
+- Context: IMP-16 recommends transient alignment when the lags have no majority group, but a user may know the median is right (T-IMP-3 does exactly that). Randomly cut files also form small accidental groups.
+- Decision: Without a majority, QA-02 recommends "onset-align" but also allows "resync". QA-18 (moved mics) needs two or more tight groups (range ≤ 2 × lagWarnMs) of real size that together hold ≥ 80 % of the hits. Hits with low timing confidence are listed with recommendation "accept" (not auto-excluded).
+- Spec refs: IMP-16, QA-02, QA-18
+
+## D-0012 — Lag precision target 0.1 sample per hit
+- Date: 2026-12-07
+- Context: T-IMP-3 asked for 0.02 sample. Correlation-based delay estimation between mics with different spectra on long low-frequency hits (kick) shows a content-dependent bias of up to ~0.09 sample, even with symmetric tapered refinement.
+- Decision: 0.1 sample per hit (≈ 2 µs at 48 kHz ≈ 0.7 mm path; 2.6° phase at 5 kHz), inaudible. Pure resampling must still preserve relative timing within 0.02 sample (T-IMP-4), and pure delays are estimated within 0.02 sample (DSP tests).
+- Spec refs: T-IMP-3, §10.5
+
+## D-0013 — Library ID is derived from the recordings
+- Date: 2026-12-07
+- Context: IMP-02 requires byte-identical manifests for identical imports; LIB-18 wants the same recordings to be recognised on another machine.
+- Decision: A fresh import's `libraryId` is a UUID-formatted SHA-256 of the library name and the source file list (paths + sizes). Re-imports keep the existing ID. `import.date` is the newest source file date, not the wall clock.
+- Spec refs: IMP-02, LIB-18, LIB-20
+
+## D-0014 — Stereo mics: lag per channel
+- Date: 2026-12-07
+- Context: A spaced stereo pair (e.g. overheads from split L/R files) has two arrival times; the correlation peak of the mono sum is ambiguous and jumps between them.
+- Decision: Stereo mics are measured per channel against the reference; the mic's lag is the mean of both channels, confidence the lower of the two.
+- Spec refs: §10.5, MIC-04

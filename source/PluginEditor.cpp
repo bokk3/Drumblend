@@ -6,9 +6,9 @@
 
 namespace drumblend
 {
-DrumBlendEditor::DrumBlendEditor (DrumBlendProcessor& processor)
-    : AudioProcessorEditor (processor)
-    , drumBlendProcessor (processor)
+DrumBlendEditor::DrumBlendEditor (DrumBlendProcessor& processorToEdit)
+    : AudioProcessorEditor (processorToEdit)
+    , drumBlendProcessor (processorToEdit)
 {
     // Read the saved size first: setResizeLimits() resizes the (still 0 x 0) editor to the minimum, which calls
     // resized(). Persisting sizes only starts once the saved size has been applied.

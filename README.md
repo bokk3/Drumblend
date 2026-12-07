@@ -44,6 +44,25 @@ To copy the plug-ins into the plug-in folders after each build, configure with `
 cmake -S . -B build -DDRUMBLEND_COPY_PLUGIN=ON -DDRUMBLEND_VST3_COPY_DIR="%LOCALAPPDATA%/Programs/Common/VST3"
 ```
 
+## Importing a library (command line)
+
+The import pipeline (SPEC §6.5–6.13) is available as `drumblend-import` (`build/drumblend-import_artefacts/Release/`). The Import Wizard in the plug-in (M5b) uses the same code.
+
+```
+# 1. Let it recognise the naming and suggest the microphones; writes an editable profile
+drumblend-import detect "D:\Recordings\Session A" --write-profile sessionA.dbimport
+
+# 2. Dry run: all checks and measurements, nothing written; open the HTML report
+drumblend-import validate "D:\Recordings\Session A" --profile sessionA.dbimport --report report.html
+
+# 3. Import (reference in place, or --mode consolidate [--sample-rate 48000])
+drumblend-import import "D:\Recordings\Session A" --out "D:\DrumBlend Libraries\Session A" --profile sessionA.dbimport
+```
+
+Errors (e.g. QA-02 "timing between the mics changes from hit to hit") always need a decision: `--fix QA-02=resync`, a `"fixes"` entry in the profile, or `--apply-recommended all`. Warnings get their recommended fix automatically. Every check and every fix is listed in `import-report.html` inside the library.
+
+Try it without real recordings: `drumblend-import demo <folder> [--break individually-trimmed]` writes a synthetic multi-mic library, optionally with one deliberate editing mistake (see `--help` for the list).
+
 ## Tests
 
 ```

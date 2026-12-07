@@ -14,7 +14,7 @@ public:
     static constexpr int maxWidth = 3840;
     static constexpr int maxHeight = 2400;
 
-    explicit DrumBlendEditor (DrumBlendProcessor& processor);
+    explicit DrumBlendEditor (DrumBlendProcessor& processorToEdit);
     ~DrumBlendEditor() override = default;
 
     void paint (juce::Graphics& g) override;

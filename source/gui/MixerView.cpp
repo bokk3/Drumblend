@@ -65,7 +65,8 @@ public:
         , solo (strings::soloShort, theme::solo)
     {
         auto& parameters = context.parameters;
-        auto p = [&parameters, this] (const char* suffix) { return parameters.getParameter (params::padId (pad, suffix)); };
+        auto p = [&parameters, this] (const char* suffix)
+        { return parameters.getParameter (params::padId (pad, suffix)); };
         pan.setSource (std::make_unique<ParameterSource> (*p (params::pad::pan), 0.0f, true));
         width.setSource (std::make_unique<ParameterSource> (*p (params::pad::width)));
         fader.setSource (std::make_unique<ParameterSource> (*p (params::pad::level), faderWheelDb));

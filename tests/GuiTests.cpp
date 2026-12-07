@@ -354,7 +354,8 @@ TEST_CASE ("Mixer controls edit the parameters (GUI-22, MXR-08)", "[gui][mixer]"
         REQUIRE (solo->onAltClick != nullptr);
         solo->onAltClick();
         for (int p = 0; p < 16; ++p)
-            CHECK (parameterValue (r.rig.processor, params::padId (p, params::pad::solo)) == Approx (p == 2 ? 1.0f : 0.0f));
+            CHECK (parameterValue (r.rig.processor, params::padId (p, params::pad::solo)) ==
+                   Approx (p == 2 ? 1.0f : 0.0f));
     }
 
     SECTION ("the mixer's mic rack and the Mic Blend panel are one blend (GUI-21)")

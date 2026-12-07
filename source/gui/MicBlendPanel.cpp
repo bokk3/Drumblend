@@ -112,7 +112,8 @@ void BlendPad::paint (juce::Graphics& g)
         juce::StringArray parts;
         for (size_t i = 0; i < slots.size(); ++i)
             if (shares[i] >= 0.005f)
-                parts.add (info[static_cast<size_t> (slots[i])].shortName + " " + juce::String (juce::roundToInt (shares[i] * 100.0f)));
+                parts.add (info[static_cast<size_t> (slots[i])].shortName + " " +
+                           juce::String (juce::roundToInt (shares[i] * 100.0f)));
         const auto text = parts.joinIntoString (juce::String::fromUTF8 (" Â· "));
         const juce::Font font (theme::font (theme::textSmall, true));
         const auto width = static_cast<float> (juce::GlyphArrangement::getStringWidthInt (font, text) + 12);

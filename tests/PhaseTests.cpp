@@ -506,7 +506,7 @@ TEST_CASE ("Smart re-measures the covariance for the pad's timing (MIX-07)", "[e
     CHECK (unaligned.at (cond, ribbon) < measured.at (cond, ribbon) - 0.01f);
 }
 
-TEST_CASE ("Auto-align finds offsets and polarity on the audio in RAM (§10.5, PH-09)", "[engine][phase]")
+TEST_CASE ("Auto-align finds offsets and polarity on the audio in RAM (SPEC 10.5, PH-09)", "[engine][phase]")
 {
     PulseFixture fixture (false, true); // library knows nothing; mic c recorded inverted
     Rig rig;

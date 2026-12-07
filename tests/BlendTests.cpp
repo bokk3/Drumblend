@@ -64,7 +64,7 @@ TEST_CASE ("Linked mode normalises raw weights over the available mics (MIX-03)"
     }
 }
 
-TEST_CASE ("Blend laws (§9.3)", "[blend]")
+TEST_CASE ("Blend laws (SPEC 9.3)", "[blend]")
 {
     CHECK (lawAmplitude (BlendLaw::linear, 0.25f) == Approx (0.25f));
     CHECK (lawAmplitude (BlendLaw::equalPower, 0.25f) == Approx (0.5f));
@@ -76,7 +76,7 @@ TEST_CASE ("Blend laws (§9.3)", "[blend]")
     CHECK (juce::exactlyEqual (fallback.smartGain, 1.0f));
 }
 
-TEST_CASE ("Smart gain matches hand-computed values (§9.4)", "[blend]")
+TEST_CASE ("Smart gain matches hand-computed values (SPEC 9.4)", "[blend]")
 {
     const MicArray half { 0.5f, 0.5f };
     const MicArray plus { 1.0f, 1.0f, 1.0f };

@@ -87,3 +87,9 @@ Decisions taken where the spec was silent, ambiguous or had to change. Newest at
 - Context: A spaced stereo pair (e.g. overheads from split L/R files) has two arrival times; the correlation peak of the mono sum is ambiguous and jumps between them.
 - Decision: Stereo mics are measured per channel against the reference; the mic's lag is the mean of both channels, confidence the lower of the two.
 - Spec refs: §10.5, MIC-04
+
+## D-0015 — QA-05 checks sample rate and channels, not bit depth
+- Date: 2026-12-07
+- Context: QA-05 lists sample rate, bit depth and channel count. Mixed bit depths are harmless: every file is converted to float when loaded, and consolidation writes 24-bit (or 32-bit float for float sources) anyway.
+- Decision: QA-05 fires for a different sample rate (library-wide, LIB-03) or channel count (per mic, LIB-02). Stereo files with identical channels count as mono for that check (MIC-05).
+- Spec refs: QA-05

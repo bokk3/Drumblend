@@ -1,5 +1,8 @@
 #pragma once
 
+#include "engine/DrumEngine.h"
+#include "state/KitManager.h"
+
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <atomic>
@@ -33,7 +36,7 @@ public:
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.0; }
+    double getTailLengthSeconds() const override;
 
     // One program only; presets are handled inside the plug-in (SPEC ST-07).
     int getNumPrograms() override { return 1; }
@@ -47,12 +50,23 @@ public:
 
     // Product API
     juce::AudioProcessorValueTreeState& getParameterState() noexcept { return parameters; }
+    state::KitManager& getKit() noexcept { return kit; }
+    engine::DrumEngine& getEngine() noexcept { return engine; }
+
+    void setLastLibraryFolder (const juce::String& path);
+    juce::String getLastLibraryFolder() const;
 
     void setLastEditorSize (int width, int height) noexcept;
     juce::Point<int> getLastEditorSize() const noexcept;
 
 private:
     juce::AudioProcessorValueTreeState parameters;
+    engine::SnapshotStore snapshots;
+    state::KitManager kit;
+    engine::DrumEngine engine;
+
+    mutable juce::SpinLock folderLock;
+    juce::String lastLibraryFolder;
 
     std::atomic<int> lastEditorWidth { defaultEditorWidth };
     std::atomic<int> lastEditorHeight { defaultEditorHeight };

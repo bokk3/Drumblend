@@ -16,6 +16,16 @@ Manual host test log (SPEC §17.3). One row per run. Result: ✅ pass · ⚠️ 
 6. Logic: the track's instrument slot offers *DrumBlend → Stereo* and *Multi Output (16x Stereo)*.
 7. FL: the wrapper's *Processing* tab lists outputs *Main* and *Aux 2 … Aux 16*.
 
+## M2 playback smoke test
+
+1. Import a few sounds (`docs/IMPORT.md`), insert DrumBlend, *Open library...*, put sounds on pads 1–4 (double-click).
+2. Play notes 36–39 from the piano roll / a controller: soft notes play soft layers, hard notes hard layers; repeated notes cycle through the takes.
+3. Mic blend sliders: 100 % of one mic, then 50/50 of two — no level jump of more than a few dB (loudness-neutral blending arrives in M3), no flanging.
+4. Alignment *Library aligned* vs *As recorded*: the difference is audible on spaced mics, never a delay of the whole hit.
+5. Choke: put two sounds in the same choke group; the second cuts the first without a click.
+6. Change the buffer size and sample rate during playback; bounce/export right after opening the project (no missing hits, ST-09).
+7. Save, close, reopen: the pads reload their sounds and settings.
+
 ## M1 import smoke test (real recordings)
 
 Run from `build/drumblend-import_artefacts/Release/`; see `docs/IMPORT.md` for details.

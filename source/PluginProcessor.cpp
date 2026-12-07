@@ -18,13 +18,36 @@ const juce::Identifier schemaVersion { "schemaVersion" };
 const juce::Identifier pluginVersion { "pluginVersion" };
 const juce::Identifier width { "width" };
 const juce::Identifier height { "height" };
+const juce::Identifier lastLibrary { "lastLibrary" };
 } // namespace prop
+
+engine::EngineParameterRefs bindParameters (juce::AudioProcessorValueTreeState& state)
+{
+    engine::EngineParameterRefs refs;
+    for (int p = 0; p < engine::numPads; ++p)
+    {
+        auto& pad = refs.pads[static_cast<size_t> (p)];
+        pad.level = state.getRawParameterValue (params::padId (p, params::pad::level));
+        pad.tune = state.getRawParameterValue (params::padId (p, params::pad::tune));
+        pad.fine = state.getRawParameterValue (params::padId (p, params::pad::fine));
+        pad.start = state.getRawParameterValue (params::padId (p, params::pad::start));
+        pad.attack = state.getRawParameterValue (params::padId (p, params::pad::attack));
+        pad.decay = state.getRawParameterValue (params::padId (p, params::pad::decay));
+        for (int m = 0; m < params::maxMicSlots; ++m)
+            pad.micWeight[static_cast<size_t> (m)] = state.getRawParameterValue (params::padMicId (p, m));
+    }
+    refs.masterLevel = state.getRawParameterValue (params::masterLevel);
+    return refs;
+}
 } // namespace
 
 DrumBlendProcessor::DrumBlendProcessor()
     : AudioProcessor (makeBusesProperties())
     , parameters (*this, nullptr, parametersTreeType, params::createLayout())
+    , kit (snapshots)
+    , engine (snapshots)
 {
+    engine.bindParameters (bindParameters (parameters));
 }
 
 DrumBlendProcessor::BusesProperties DrumBlendProcessor::makeBusesProperties()
@@ -43,9 +66,20 @@ const juce::String DrumBlendProcessor::getName() const
     return build::productName;
 }
 
-void DrumBlendProcessor::prepareToPlay (double, int) {}
+void DrumBlendProcessor::prepareToPlay (double sampleRate, int maximumExpectedSamplesPerBlock)
+{
+    engine.prepare (sampleRate, maximumExpectedSamplesPerBlock);
+}
 
-void DrumBlendProcessor::releaseResources() {}
+void DrumBlendProcessor::releaseResources()
+{
+    engine.releaseResources();
+}
+
+double DrumBlendProcessor::getTailLengthSeconds() const
+{
+    return std::min (30.0, kit.getLongestSoundSeconds());
+}
 
 bool DrumBlendProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
@@ -73,9 +107,20 @@ bool DrumBlendProcessor::isBusesLayoutSupported (const BusesLayout& layouts) con
 void DrumBlendProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
+    buffer.clear(); // aux outputs stay silent until the mixer (M4)
 
-    // M0 skeleton: the engine arrives in M2. Output silence on every bus, consume MIDI.
-    buffer.clear();
+    // ST-09: an offline bounce waits for sounds that are still loading instead of rendering missing hits.
+    const auto offline = isNonRealtime();
+    if (offline && kit.isLoading())
+        kit.waitUntilLoaded (30000);
+
+    bool playing = false;
+    if (auto* host = getPlayHead())
+        if (const auto position = host->getPosition())
+            playing = position->getIsPlaying();
+
+    auto main = getBusBuffer (buffer, false, 0);
+    engine.process (main, midi, playing, offline);
     midi.clear();
 }
 
@@ -90,10 +135,12 @@ void DrumBlendProcessor::getStateInformation (juce::MemoryBlock& destData)
     state.setProperty (prop::schemaVersion, stateSchemaVersion, nullptr);
     state.setProperty (prop::pluginVersion, juce::String (build::versionFull), nullptr);
     state.appendChild (parameters.copyState(), nullptr);
+    state.appendChild (kit.getState(), nullptr);
 
     juce::ValueTree editor { editorTreeType };
     editor.setProperty (prop::width, lastEditorWidth.load(), nullptr);
     editor.setProperty (prop::height, lastEditorHeight.load(), nullptr);
+    editor.setProperty (prop::lastLibrary, getLastLibraryFolder(), nullptr);
     state.appendChild (editor, nullptr);
 
     if (const auto xml = state.createXml())
@@ -115,9 +162,15 @@ void DrumBlendProcessor::setStateInformation (const void* data, int sizeInBytes)
     if (const auto savedParameters = state.getChildWithName (parametersTreeType); savedParameters.isValid())
         parameters.replaceState (savedParameters);
 
+    if (const auto savedKit = state.getChildWithName (state::kitIds::kit); savedKit.isValid())
+        kit.setState (savedKit);
+
     if (const auto editor = state.getChildWithName (editorTreeType); editor.isValid())
+    {
         setLastEditorSize (editor.getProperty (prop::width, defaultEditorWidth),
                            editor.getProperty (prop::height, defaultEditorHeight));
+        setLastLibraryFolder (editor.getProperty (prop::lastLibrary).toString());
+    }
 }
 
 void DrumBlendProcessor::setLastEditorSize (int width, int height) noexcept
@@ -129,5 +182,20 @@ void DrumBlendProcessor::setLastEditorSize (int width, int height) noexcept
 juce::Point<int> DrumBlendProcessor::getLastEditorSize() const noexcept
 {
     return { lastEditorWidth.load(), lastEditorHeight.load() };
+}
+} // namespace drumblend
+
+namespace drumblend
+{
+void DrumBlendProcessor::setLastLibraryFolder (const juce::String& path)
+{
+    const juce::SpinLock::ScopedLockType guard (folderLock);
+    lastLibraryFolder = path;
+}
+
+juce::String DrumBlendProcessor::getLastLibraryFolder() const
+{
+    const juce::SpinLock::ScopedLockType guard (folderLock);
+    return lastLibraryFolder;
 }
 } // namespace drumblend

@@ -93,3 +93,42 @@ Decisions taken where the spec was silent, ambiguous or had to change. Newest at
 - Context: QA-05 lists sample rate, bit depth and channel count. Mixed bit depths are harmless: every file is converted to float when loaded, and consolidation writes 24-bit (or 32-bit float for float sources) anyway.
 - Decision: QA-05 fires for a different sample rate (library-wide, LIB-03) or channel count (per mic, LIB-02). Stereo files with identical channels count as mono for that check (MIC-05).
 - Spec refs: QA-05
+
+## D-0016 — Output routing before the mixer exists
+- Date: 2026-12-07
+- Context: Pan, pan law, width, mute/solo and aux routing arrive with the mixer (M4).
+- Decision: Until M4, every pad plays on the main output. Mono mics play at unity gain on both channels (pan law 0 dB, centre — as T-NULL-1 assumes), stereo mics as recorded. Aux outputs stay silent. A mono main bus gets the average of left and right.
+- Spec refs: MXR-01..04, MXR-09..11, T-NULL-1
+
+## D-0017 — Hold defaults to 0 ms
+- Context: ENG-13 gives Hold a range of 0 ms–∞ but no default. With an infinite hold, Decay would never have an effect.
+- Decision: Hold defaults to 0 ms, so Decay starts right after the attack. Decay itself defaults to Off (D-0003), so an untouched pad plays the full sample.
+- Spec refs: ENG-13
+
+## D-0018 — Gain ramps independent of block size
+- Context: ENG-02 ramps gains linearly over 10 ms. `juce::SmoothedValue`, interpolated per block, gives different sample values for different block splits during a ramp, and a sound loaded after `prepareToPlay` faded in from 0.
+- Decision: An own `GainRamp` computes every value from its start value and an integer sample count. Output is bit-identical for any block size even while ramping, as long as parameters change at the same block boundaries. A pad that starts sounding from silence snaps to its target gains ("ramps start at the target ... on the first note").
+- Spec refs: ENG-02, T-BLOCK-1
+
+## D-0019 — Notes on empty pads do nothing
+- Context: A note on a pad without a sound could still choke its group.
+- Decision: It does nothing (no choke, no voice), apart from the GUI trigger flash. Revisit if users want "choke-only" pads.
+- Spec refs: ENG-17
+
+## D-0020 — Sinc tables
+- Decision: Kaiser-windowed sinc (β = 8), 512 phases with linear interpolation between neighbouring phase rows, 9 cutoff tables in quarter-octave steps (0.95 × 2^(-k/4)) for playback up to two octaves faster. Measured on a 1 kHz sine: Standard (16 taps) ≈ −66 dB error, High/Ultra (32/64 taps) below −70 dB, Hermite (Eco) below −45 dB. Faster than two octaves (pitch up and sample-rate conversion combined) may alias slightly.
+- Spec refs: ENG-09..11
+
+## D-0021 — Engine performance (first measurement)
+- Context: SPEC §15.2 asks ≤ 8 % of one core for 32 voices × 3 mono mics at 48 kHz / 128 samples, Standard quality.
+- Measured on the development PC (benchmark test `[.benchmark]`): untuned 7.3 % (target met; mic alignment at unity speed uses one kernel per block), tuned +2 semitones 18 %, High quality 10.7 % / 25 %.
+- Decision: Accept for M2. Tuned playback gets SIMD in M8 (performance tuning).
+- Spec refs: §15.2, RT-08
+
+## D-0022 — Interim sound references in the kit
+- Context: Portable references through the library registry (LIB-18, LIB-20) come with library management (M5b).
+- Decision: A pad stores the library folder, `libraryId`, `soundId` and the sound name. A missing folder shows the pad as "missing" and keeps its settings.
+- Spec refs: LIB-09, LIB-12, LIB-18
+
+## D-0023 — Moved out of M2
+- Velocity-layer crossfade (VEL-13, a Should) moves to M3 together with the per-layer blends. MIDI learn (ENG-23) moves to M6 (state & workflow). Memory fallbacks (MEM-09) stay with M7.

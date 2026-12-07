@@ -86,7 +86,15 @@ target_link_libraries(drumblend_library INTERFACE
 set(DRUMBLEND_CORE_SOURCES
     source/PluginProcessor.cpp
     source/PluginEditor.cpp
-    source/state/Parameters.cpp)
+    source/state/Parameters.cpp
+    source/state/KitManager.cpp
+    source/engine/SoundData.cpp
+    source/engine/Interpolator.cpp
+    source/engine/Velocity.cpp
+    source/engine/KitSnapshot.cpp
+    source/engine/Voice.cpp
+    source/engine/DrumEngine.cpp
+    source/gui/DebugKitView.cpp)
 
 add_library(drumblend_core INTERFACE)
 target_sources(drumblend_core INTERFACE ${DRUMBLEND_CORE_SOURCES})
@@ -166,7 +174,9 @@ if(DRUMBLEND_BUILD_TESTS)
         tests/ManifestTests.cpp
         tests/DspTests.cpp
         tests/MappingTests.cpp
-        tests/ImportTests.cpp)
+        tests/ImportTests.cpp
+        tests/EngineTests.cpp
+        tests/AllocationCounter.cpp)
 
     juce_add_console_app(DrumBlendTests PRODUCT_NAME "DrumBlendTests")
     target_sources(DrumBlendTests PRIVATE ${DRUMBLEND_TEST_SOURCES})

@@ -1,13 +1,13 @@
 # Architecture
 
-How the code is organised today (M0 + M1). The target architecture for the engine, mixer and GUI is in `SPEC.md` §7–§15.
+How the code is organised today (M0–M2). The target architecture for the engine, mixer and GUI is in `SPEC.md` §7–§15.
 
 ## Build targets
 
 ```
 drumblend_library  (INTERFACE)   library/ dsp/ import/        JUCE: audio_formats, cryptography, graphics
         ▲
-drumblend_core     (INTERFACE)   PluginProcessor, PluginEditor, state/   + JUCE: audio_utils, dsp
+drumblend_core     (INTERFACE)   PluginProcessor, PluginEditor, state/, engine/, gui/   + JUCE: audio_utils, dsp
         ▲                                   ▲
 DrumBlend (VST3 / AU / Standalone)     DrumBlendTests (Catch2)
 
@@ -20,14 +20,41 @@ drumblend-import (console app) ──► drumblend_library
 - Our sources compile with warnings as errors; JUCE does not (`drumblend_strict_warnings`).
 - The version comes from the latest `vX.Y.Z` git tag (`cmake/GitVersion.cmake`). Without one it is `0.1.0-dev+<hash>`.
 
-## Plug-in shell (M0)
+## Plug-in
 
 | File | Role |
 |---|---|
-| `PluginProcessor` | Buses (stereo main + 15 stereo aux, disabled by default), MIDI in, silent `processBlock`, versioned state (`DrumBlendState` → `Parameters` + `Editor`) |
+| `PluginProcessor` | Buses (stereo main + 15 stereo aux, disabled by default), owns the snapshot store, `KitManager` and `DrumEngine`. `processBlock` reads the transport, waits for pending loads in offline renders (ST-09) and lets the engine render the main bus. State: `DrumBlendState` → `Parameters` + `Kit` + `Editor` |
 | `state/Parameters` | The 313 automatable parameters of SPEC Appendix A. IDs, order and version hint 1 are frozen (P-6). Includes the fader taper (D-0004) |
-| `PluginEditor` | Placeholder window; restores and remembers its size |
+| `state/KitManager` | The kit on the non-audio side (below) |
+| `PluginEditor` + `gui/DebugKitView` | M2 debug window: open a library, put sounds on pads, play pads, edit the selected pad. Replaced in M5 |
 | `gui/Theme.h` | Design tokens (SPEC §14.2) |
+
+## Playback engine (`source/engine/`, M2)
+
+```
+GUI / host state ──► KitManager ──(loader threads)──► SoundData (RAM, padded float buffers)
+                         │
+                         └─ builds an immutable KitSnapshot ──► SnapshotStore ──acquire()──► DrumEngine (audio thread)
+                                                                     ▲                           │
+                                     collectGarbage() at 4 Hz ───────┘              Voice pool ──┴─► main output
+```
+
+| File | Role |
+|---|---|
+| `SoundData` | Decoded sound: per layer, per round robin, per mic a padded buffer (64 zeros each side) plus the import's per-hit corrections; calibration per mic. `activeVoices` counts voices playing it |
+| `KitSnapshot` | Everything the audio thread needs except automatable parameters: per pad the sound, MIDI notes, velocity map, round-robin / trigger / alignment mode, polyphony, choke group and times, sound-mic → kit-slot map. `SnapshotStore` publishes it with an atomic pointer and frees old snapshots and sounds only when the audio thread no longer uses them (ENG-29/30) |
+| `Velocity` | Velocity curve, zones with disabled and locked layers, intra-layer and extra range gain (VEL-01..08), all precomputed into 128-entry tables. `RoundRobin`: cycle, random without repeat, off; seeded xorshift (VEL-09..11) |
+| `Interpolator` | Direct copy (bit-exact), Hermite, and Kaiser sinc (16/32/64 taps, 512 phases, 9 cutoffs) centred on the read position. At unity speed a fractional mic offset uses one kernel per block |
+| `Voice` | One hit group: one read position for all mics (P-1), per-mic start offsets (corrections + alignment, PH-04/10) and constant gains (velocity × trim × polarity × correction), one envelope (attack, hold, decay, release, end fade) and one fade for steal/choke/all-sound-off (ENG-18) |
+| `DrumEngine` | Splits each block at MIDI events (ENG-19), maps notes to pads, handles choke groups, per-pad polyphony and the global voice limit (fading voices use overflow slots), GUI auditions through a lock-free FIFO, and per pad and mic slot a gain ramp (Linked weights × pad level × master) |
+
+Key rules:
+
+- **Sample-locked mics.** A voice's read position is `origin[mic] + (count + i) × increment`: computed from an integer sample count, never accumulated, so the result is the same for any block size (T-BLOCK-1). All mics of a voice share increment, interpolator, envelope and fades.
+- **Zero latency.** Alignment is a start offset into the sample data; the sinc kernel reads ahead into the buffer's padding.
+- **Real time.** `process()` never allocates, locks or does I/O (checked by T-RT-1). Voices, scratch buffers and tables are allocated in `prepare()`. Old data is freed on the message thread only.
+- **Gain ramps** (`GainRamp`) are computed from their start value and a sample count (D-0018). A pad that starts from silence snaps to its target.
 
 ## Library model (`source/library/`)
 
@@ -88,7 +115,9 @@ Design rules:
 |---|---|
 | Import measurement | `juce::ThreadPool`, cores − 2 by default, low priority, one job per hit group, cancellable via `std::atomic<bool>` |
 | Everything else in the import | The calling thread (CLI main thread; later the wizard's worker thread) |
-| Audio thread | `processBlock` only. No import code, no allocation, no locks (SPEC §15.1) |
+| Sound loading | `KitManager`'s `juce::ThreadPool` (2 threads, low priority). A finished load rebuilds and publishes the snapshot |
+| Snapshot reclamation | Message-thread timer, 4 Hz (`KitManager` → `SnapshotStore::collectGarbage`) |
+| Audio thread | `processBlock` → `DrumEngine::process`. No import code, no allocation, no locks (SPEC §15.1). The one exception is waiting for pending loads during an offline render (ST-09) |
 
 ## Tests (`tests/`)
 
@@ -99,6 +128,7 @@ Design rules:
 | `DspTests` | Loudness vs BS.1770, onset, lag precision and polarity, resampler timing and quality |
 | `MappingTests` | Patterns, mic suggestions and validation, layer tokens, clustering, velocity ranges, naming auto-detection |
 | `ImportTests` | T-IMP-0…8 end to end on the demo generator: clean import, mapping, loudness layers, re-sync, consolidation, determinism, every check, incremental re-import, crash recovery |
+| `EngineTests` | Through the real processor on an imported demo library: T-NULL-1 (bit-exact), T-MIDI-1, T-BLOCK-1 (every block size), T-RR-1, T-CLICK-1 (choke, steal, CC 120), T-RT-1 (no allocations, via `AllocationCounter`), library alignment, velocity maps, round robins, interpolation accuracy, snapshot reclamation, kit state. `[.benchmark]` measures CPU load |
 
 `JuceTestEnvironment.cpp` gives each test run a JUCE message manager. `TestSupport.h` has a temp-folder helper and Catch2 printing for `juce::String`.
 

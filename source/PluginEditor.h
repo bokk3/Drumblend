@@ -1,5 +1,7 @@
 #pragma once
 
+#include "gui/DebugKitView.h"
+
 #include <juce_audio_processors/juce_audio_processors.h>
 
 namespace drumblend
@@ -23,6 +25,7 @@ public:
 private:
     DrumBlendProcessor& drumBlendProcessor;
     bool persistSize = false;
+    DebugKitView kitView;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DrumBlendEditor)
 };

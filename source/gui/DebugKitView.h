@@ -1,0 +1,66 @@
+#pragma once
+
+#include "state/KitManager.h"
+
+#include <juce_audio_processors/juce_audio_processors.h>
+
+// Minimal debug interface for M2: open a library, put sounds on pads, play pads, edit the core parameters of the
+// selected pad. Replaced by the real interface in M5 (SPEC §14).
+namespace drumblend
+{
+class DrumBlendProcessor;
+
+class DebugKitView final : public juce::Component, private juce::Timer, private juce::ListBoxModel
+{
+public:
+    explicit DebugKitView (DrumBlendProcessor& processor);
+    ~DebugKitView() override;
+
+    void paint (juce::Graphics& g) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent& event) override;
+
+private:
+    void timerCallback() override;
+
+    // ListBoxModel
+    int getNumRows() override;
+    void paintListBoxItem (int row, juce::Graphics& g, int width, int height, bool selected) override;
+    void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override;
+
+    void chooseLibrary();
+    void loadLibrary (const juce::File& root);
+    void assignSelected();
+    void selectPad (int pad);
+    juce::Rectangle<int> padBounds (int pad) const;
+
+    DrumBlendProcessor& processor;
+    state::KitManager& kit;
+
+    juce::TextButton openButton { "Open library..." };
+    juce::TextButton assignButton { "Put on pad" };
+    juce::TextButton clearButton { "Clear pad" };
+    juce::Label libraryLabel;
+    juce::ListBox soundList { "sounds", this };
+    std::unique_ptr<juce::FileChooser> chooser;
+    state::LibraryInfo library;
+
+    int selectedPad = 0;
+    juce::Rectangle<int> padArea;
+    std::array<std::uint32_t, 16> seenTriggers {};
+    std::array<float, 16> flash {};
+
+    struct LabelledSlider
+    {
+        juce::Slider slider;
+        juce::Label label;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
+    };
+    std::array<LabelledSlider, 6> padSliders; // level, tune, fine, start, attack, decay
+    std::array<LabelledSlider, 8> micSliders; // mic slots
+    juce::ComboBox chokeBox, triggerBox, roundRobinBox, alignmentBox;
+    juce::Label settingsLabel;
+    juce::Label statusLabel;
+    juce::String errorText;
+};
+} // namespace drumblend

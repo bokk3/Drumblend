@@ -1,0 +1,73 @@
+#pragma once
+
+#include "engine/SoundData.h"
+#include "engine/Velocity.h"
+
+#include <array>
+#include <mutex>
+
+// Everything the audio thread needs about the kit, except automatable parameters (SPEC ENG-29). Immutable after
+// publishing; replaced as a whole by the message thread on every edit.
+namespace drumblend::engine
+{
+struct PadConfig
+{
+    SoundData::Ptr sound; // nullptr = empty pad
+    std::array<int, maxNotesPerPad> notes { -1, -1, -1, -1 };
+    int midiChannel = 0; // 0 = omni (ENG-20)
+    VelocityMap velocity;
+    RoundRobinMode roundRobin = RoundRobinMode::cycle;
+    TriggerMode trigger = TriggerMode::oneShot;
+    AlignmentMode alignment = AlignmentMode::library;
+    int polyphony = 8;
+    int chokeGroup = 0;
+    bool selfChoke = false;
+    float chokeMs = 20.0f;
+    float holdMs = 0.0f; // time at full level before Decay starts (ENG-13)
+    float releaseMs = 200.0f;
+    // Sound mic index -> kit mic slot (LIB-14); -1 = no slot.
+    std::array<int, maxMicsPerSound> micSlot { -1, -1, -1, -1, -1, -1, -1, -1 };
+};
+
+class KitSnapshot : public juce::ReferenceCountedObject
+{
+public:
+    using Ptr = juce::ReferenceCountedObjectPtr<KitSnapshot>;
+
+    std::array<PadConfig, numPads> pads;
+    std::uint32_t seed = 1;    // round-robin seed (VEL-10)
+    std::uint64_t version = 0; // increases with every published snapshot
+    bool resetRoundRobinOnPlay = true;
+
+    // Bit i set = pad i listens to this note.
+    std::array<std::uint16_t, 128> padsForNote {};
+
+    void buildNoteMap() noexcept;
+};
+
+// Hands snapshots to the audio thread without locks and frees them only when the audio thread no longer uses
+// them (ENG-30). publish()/collectGarbage() run on non-audio threads; acquire() on the audio thread.
+class SnapshotStore
+{
+public:
+    SnapshotStore();
+
+    void publish (KitSnapshot::Ptr snapshot);
+    void collectGarbage();
+
+    // Audio thread, once per block: the snapshot to use for this block.
+    const KitSnapshot* acquire() noexcept;
+
+    KitSnapshot::Ptr current() const;
+    int numRetained() const;
+
+private:
+    std::atomic<KitSnapshot*> latest { nullptr };
+    std::atomic<KitSnapshot*> inUse { nullptr };
+
+    mutable std::mutex lock;
+    std::vector<KitSnapshot::Ptr> snapshots; // owned: latest + not yet released
+    std::vector<SoundData::Ptr> sounds;      // every sound ever published, until no voice plays it
+    std::uint64_t nextVersion = 1;
+};
+} // namespace drumblend::engine

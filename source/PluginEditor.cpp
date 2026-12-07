@@ -1,7 +1,12 @@
 #include "PluginEditor.h"
 
-#include "BuildInfo.h"
 #include "PluginProcessor.h"
+#include "gui/AlignView.h"
+#include "gui/BrowserView.h"
+#include "gui/Header.h"
+#include "gui/KitView.h"
+#include "gui/MixerView.h"
+#include "gui/SettingsPanel.h"
 #include "gui/Theme.h"
 
 namespace drumblend
@@ -9,44 +14,155 @@ namespace drumblend
 DrumBlendEditor::DrumBlendEditor (DrumBlendProcessor& processorToEdit)
     : AudioProcessorEditor (processorToEdit)
     , drumBlendProcessor (processorToEdit)
-    , kitView (processorToEdit)
 {
-    addAndMakeVisible (kitView);
+    setLookAndFeel (&lookAndFeel);
+    context = std::make_unique<EditorContext> (processorToEdit);
+    context->showView = [this] (View v) { showView (v); };
+    context->showSettings = [this] { showSettings (true); };
 
-    // Read the saved size first: setResizeLimits() resizes the (still 0 x 0) editor to the minimum, which calls
+    header = std::make_unique<Header> (*context);
+    statusBar = std::make_unique<StatusBar> (*context);
+    kitView = std::make_unique<KitView> (*context);
+    mixerView = std::make_unique<MixerView> (*context);
+    alignView = std::make_unique<AlignView> (*context);
+    browserView = std::make_unique<BrowserView> (*context);
+    settingsPanel = std::make_unique<SettingsPanel> (*context);
+
+    header->onViewSelected = [this] (View v) { showView (v); };
+    header->onSettings = [this] { showSettings (! settingsPanel->isVisible()); };
+    settingsPanel->onClose = [this] { showSettings (false); };
+    settingsPanel->onScaleChanged = [this] (float s) { setWindowScale (s); };
+
+    content.setFocusContainerType (FocusContainerType::keyboardFocusContainer);
+    content.addAndMakeVisible (*header);
+    content.addAndMakeVisible (*statusBar);
+    for (juce::Component* view :
+         std::initializer_list<juce::Component*> { kitView.get(), mixerView.get(), alignView.get(), browserView.get() })
+        content.addChildComponent (view);
+    content.addChildComponent (*settingsPanel);
+    addAndMakeVisible (content);
+
+    showView (View::kit);
+    updateTooltips();
+    context->addListener (this);
+
+    // Read the saved size and scale first: setResizeLimits() resizes the (still 0 x 0) editor, which calls
     // resized(). Persisting sizes only starts once the saved size has been applied.
-    const auto savedSize = drumBlendProcessor.getLastEditorSize();
-
+    scale = drumBlendProcessor.getEditorScale();
+    const auto logical = drumBlendProcessor.getLastEditorSize();
     setResizable (true, true);
-    setResizeLimits (minWidth, minHeight, maxWidth, maxHeight);
-    setSize (savedSize.x, savedSize.y);
-
+    setResizeLimits (juce::roundToInt (minWidth * scale), juce::roundToInt (minHeight * scale),
+                     juce::roundToInt (maxWidth * scale), juce::roundToInt (maxHeight * scale));
+    setSize (juce::roundToInt (static_cast<float> (logical.x) * scale),
+             juce::roundToInt (static_cast<float> (logical.y) * scale));
     persistSize = true;
+
+    // GUI-04: one frame clock for the whole editor.
+    vblank = std::make_unique<juce::VBlankAttachment> (this, [this] { context->tick(); });
+}
+
+DrumBlendEditor::~DrumBlendEditor()
+{
+    stopTimer();
+    vblank.reset();
+    context->removeListener (this);
+    tooltipWindow.reset();
+    settingsPanel.reset();
+    browserView.reset();
+    alignView.reset();
+    mixerView.reset();
+    kitView.reset();
+    statusBar.reset();
+    header.reset();
+    context.reset();
+    setLookAndFeel (nullptr);
+}
+
+void DrumBlendEditor::showView (View view)
+{
+    currentView = view;
+    kitView->setVisible (view == View::kit);
+    mixerView->setVisible (view == View::mixer);
+    alignView->setVisible (view == View::align);
+    browserView->setVisible (view == View::browser);
+    header->setView (view);
+}
+
+void DrumBlendEditor::showSettings (bool show)
+{
+    settingsPanel->setVisible (show);
+    if (show)
+        settingsPanel->toFront (true);
+}
+
+void DrumBlendEditor::setWindowScale (float newScale)
+{
+    newScale = juce::jlimit (0.75f, 2.0f, newScale);
+    if (juce::approximatelyEqual (newScale, scale))
+        return;
+    const auto logical = content.getBounds();
+    scale = newScale;
+    drumBlendProcessor.setEditorScale (scale);
+    setResizeLimits (juce::roundToInt (minWidth * scale), juce::roundToInt (minHeight * scale),
+                     juce::roundToInt (maxWidth * scale), juce::roundToInt (maxHeight * scale));
+    setSize (juce::roundToInt (static_cast<float> (logical.getWidth()) * scale),
+             juce::roundToInt (static_cast<float> (logical.getHeight()) * scale));
+}
+
+void DrumBlendEditor::settingsChanged()
+{
+    updateTooltips();
+}
+
+void DrumBlendEditor::updateTooltips()
+{
+    // GUI-07: 500 ms delay, can be switched off.
+    const auto wanted = context->settings.get().tooltips;
+    if (wanted && tooltipWindow == nullptr)
+        tooltipWindow = std::make_unique<juce::TooltipWindow> (this, 500);
+    else if (! wanted)
+        tooltipWindow.reset();
+    if (tooltipWindow != nullptr)
+        tooltipWindow->setLookAndFeel (&lookAndFeel);
 }
 
 void DrumBlendEditor::paint (juce::Graphics& g)
 {
     g.fillAll (theme::bg0);
-
-    auto area = getLocalBounds().reduced (24);
-    auto header = area.removeFromTop (48);
-
-    g.setColour (theme::textPrimary);
-    g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
-    g.drawText (build::productName, header, juce::Justification::centredLeft);
-
-    g.setColour (theme::textSecondary);
-    g.setFont (juce::FontOptions (13.0f));
-    g.drawText (juce::String ("v") + build::versionFull, header, juce::Justification::centredRight);
-
-    g.setColour (theme::line);
-    g.drawHorizontalLine (header.getBottom(), static_cast<float> (area.getX()), static_cast<float> (area.getRight()));
 }
 
 void DrumBlendEditor::resized()
 {
-    kitView.setBounds (getLocalBounds().withTrimmedTop (72).reduced (8, 0));
+    const auto logicalWidth = juce::roundToInt (static_cast<float> (getWidth()) / scale);
+    const auto logicalHeight = juce::roundToInt (static_cast<float> (getHeight()) / scale);
+    content.setTransform (juce::AffineTransform::scale (scale));
+    content.setBounds (0, 0, logicalWidth, logicalHeight);
+
+    auto area = content.getLocalBounds();
+    header->setBounds (area.removeFromTop (theme::headerHeight));
+    statusBar->setBounds (area.removeFromBottom (theme::statusHeight));
+    for (juce::Component* view :
+         std::initializer_list<juce::Component*> { kitView.get(), mixerView.get(), alignView.get(), browserView.get() })
+        view->setBounds (area);
+    settingsPanel->setBounds (content.getLocalBounds());
+
     if (persistSize)
-        drumBlendProcessor.setLastEditorSize (getWidth(), getHeight());
+    {
+        drumBlendProcessor.setLastEditorSize (logicalWidth, logicalHeight);
+        startTimer (1000);
+    }
+}
+
+void DrumBlendEditor::timerCallback()
+{
+    stopTimer();
+    // GUI-01: the size is also the default for new editors.
+    const auto size = drumBlendProcessor.getLastEditorSize();
+    context->settings.update (
+        [size] (state::SettingsData& d)
+        {
+            d.editorWidth = size.x;
+            d.editorHeight = size.y;
+        });
 }
 } // namespace drumblend

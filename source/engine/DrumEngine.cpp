@@ -81,6 +81,7 @@ void DrumEngine::prepare (double newSampleRate, int maximumBlockSize, int maxVoi
         setPadTargets (p, muteSolo, true);
     }
     masterGain.snap (masterTarget());
+    masterLoudness.prepare (sampleRate);
 
     roundRobinSeed = snapshot->seed;
     resetRoundRobins (roundRobinSeed);
@@ -415,6 +416,7 @@ void DrumEngine::renderRange (const OutputBuses& outputs, int offset, int numSam
             }
         advance (masterGain, n);
         masterMeter.add (mainLeft.data(), mainRight.data(), n);
+        masterLoudness.add (mainLeft.data(), mainRight.data(), n);
 
         const auto& main = outputs[0];
         if (main.right == main.left)
@@ -588,6 +590,9 @@ void DrumEngine::noteOn (int pad, int note, int velocity) noexcept
 
     // One layer, or two inside a crossfade zone (VEL-13).
     const auto mapped = config.velocity.map (velocity);
+    padActivity.shapedVelocity.store (config.velocity.shaped[static_cast<size_t> (std::clamp (velocity, 0, 127))],
+                                      std::memory_order_relaxed);
+    padActivity.layer.store (mapped.layer, std::memory_order_relaxed);
     std::array<std::pair<int, float>, 2> parts {};
     int numParts = 0;
     for (const auto& [layer, gain] :
@@ -641,7 +646,9 @@ void DrumEngine::startVoice (int pad, int note, int layerIndex, float velocityGa
     const auto& layer = sound->layers[static_cast<size_t> (layerIndex)];
 
     auto& rrState = roundRobin[static_cast<size_t> (pad)][static_cast<size_t> (layerIndex)];
-    const auto take = rrState.next (static_cast<int> (layer.rr.size()), config.roundRobin);
+    const auto numTakes = static_cast<int> (layer.rr.size());
+    const auto take = config.forcedRoundRobin >= 0 ? std::min (config.forcedRoundRobin, numTakes - 1)
+                                                   : rrState.next (numTakes, config.roundRobin);
     const auto& hit = layer.rr[static_cast<size_t> (take)];
 
     // A layer (or a whole pad channel) that starts sounding from silence starts at its target gains, not with a

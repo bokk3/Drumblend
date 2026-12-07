@@ -1,7 +1,10 @@
 #pragma once
 
 #include "engine/DrumEngine.h"
+#include "engine/Preview.h"
 #include "state/KitManager.h"
+#include "state/PreviewService.h"
+#include "state/Settings.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -9,7 +12,7 @@
 
 namespace drumblend
 {
-class DrumBlendProcessor final : public juce::AudioProcessor
+class DrumBlendProcessor final : public juce::AudioProcessor, private juce::ChangeListener
 {
 public:
     static constexpr int numAuxOutputs = 15; // Main + 15 stereo aux = 16 outputs (SPEC MXR-09)
@@ -19,7 +22,7 @@ public:
     static constexpr int defaultEditorHeight = 800;
 
     DrumBlendProcessor();
-    ~DrumBlendProcessor() override = default;
+    ~DrumBlendProcessor() override;
 
     static BusesProperties makeBusesProperties();
 
@@ -53,6 +56,10 @@ public:
     juce::AudioProcessorValueTreeState& getParameterState() noexcept { return parameters; }
     state::KitManager& getKit() noexcept { return kit; }
     engine::DrumEngine& getEngine() noexcept { return engine; }
+    state::Settings& getSettings() noexcept { return *settings; }
+    state::PreviewService& getPreviews() noexcept { return previews; }
+    // Share of the real-time budget the last blocks used, 0..1 (header CPU display).
+    double getCpuLoad() const { return loadMeasurer.getLoadAsProportion(); }
 
     // Whether the host has enabled output bus k (0 = Main, k = Aux k+1). Pads routed to an inactive aux play on
     // Main (MXR-11); the GUI shows a warning.
@@ -63,18 +70,28 @@ public:
 
     void setLastEditorSize (int width, int height) noexcept;
     juce::Point<int> getLastEditorSize() const noexcept;
+    void setEditorScale (float scale) noexcept;
+    float getEditorScale() const noexcept { return editorScale.load(); }
 
 private:
+    void changeListenerCallback (juce::ChangeBroadcaster*) override { applySettings(); }
+    void applySettings();
+
+    juce::SharedResourcePointer<state::Settings> settings;
     juce::AudioProcessorValueTreeState parameters;
     engine::SnapshotStore snapshots;
     state::KitManager kit;
     engine::DrumEngine engine;
+    engine::PreviewPlayer previewPlayer;
+    state::PreviewService previews { kit, parameters, previewPlayer };
+    juce::AudioProcessLoadMeasurer loadMeasurer;
 
     mutable juce::SpinLock folderLock;
     juce::String lastLibraryFolder;
 
     std::atomic<int> lastEditorWidth { defaultEditorWidth };
     std::atomic<int> lastEditorHeight { defaultEditorHeight };
+    std::atomic<float> editorScale { 1.0f };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DrumBlendProcessor)
 };

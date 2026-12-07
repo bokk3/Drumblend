@@ -44,6 +44,8 @@ juce::ValueTree makeDefaultPad (int index)
     p.setProperty (preRollMs, 1.0, nullptr);
     p.setProperty (crossfade, 0, nullptr);
     p.setProperty (output, 0, nullptr);
+    p.setProperty (velMin, 1, nullptr);
+    p.setProperty (velMax, 127, nullptr);
     return p;
 }
 
@@ -86,6 +88,32 @@ std::array<float, 8> weightsFromString (const juce::String& text)
     for (int i = 0; i < std::min (parts.size(), 8); ++i)
         raw[static_cast<size_t> (i)] = juce::jlimit (0.0f, 1.0f, parts[i].getFloatValue());
     return raw;
+}
+
+// "lo-hi lo-hi ..." -> zones; anything malformed or of the wrong length = none (library ranges).
+std::vector<std::pair<int, int>> zonesFromString (const juce::String& text, size_t numLayers)
+{
+    std::vector<std::pair<int, int>> zones;
+    for (const auto& part : juce::StringArray::fromTokens (text, " ", ""))
+    {
+        const auto lo = part.upToFirstOccurrenceOf ("-", false, false).getIntValue();
+        const auto hi = part.fromFirstOccurrenceOf ("-", false, false).getIntValue();
+        if (lo < 1 || hi > 127 || hi < lo)
+            return {};
+        zones.emplace_back (lo, hi);
+    }
+    return zones.size() == numLayers ? zones : std::vector<std::pair<int, int>> {};
+}
+
+std::vector<bool> enabledFromString (const juce::String& disabled, size_t numLayers)
+{
+    std::vector<bool> enabled (numLayers, true);
+    for (const auto& part : juce::StringArray::fromTokens (disabled, " ", ""))
+        if (const auto l = part.getIntValue(); juce::isPositiveAndBelow (l, static_cast<int> (numLayers)))
+            enabled[static_cast<size_t> (l)] = false;
+    if (std::none_of (enabled.begin(), enabled.end(), [] (bool e) { return e; }))
+        std::fill (enabled.begin(), enabled.end(), true); // never all disabled
+    return enabled;
 }
 
 // Largest custom alignment: the room-mic search range of the import (D-0009). See DECISIONS D-0026.
@@ -148,6 +176,7 @@ void KitManager::setState (const juce::ValueTree& newKit)
         }
 
     kit = merged;
+    kit.setProperty (kitIds::resetRoundRobinOnPlay, resetRoundRobinSetting.load(), nullptr);
     ++loadGeneration; // VEL-11: a kit load resets round robins
     for (int p = 0; p < engine::numPads; ++p)
     {
@@ -215,6 +244,11 @@ juce::Result KitManager::assignMicSlots (const library::LibraryDefinition& libra
         s.setProperty (kitIds::index, static_cast<int> (freeSlot - used.begin()), nullptr);
         s.setProperty (kitIds::key, key, nullptr);
         s.setProperty (kitIds::name, mic != nullptr ? mic->name : micId, nullptr);
+        s.setProperty (kitIds::shortName, mic != nullptr ? mic->shortName : micId.substring (0, 3).toUpperCase(),
+                       nullptr);
+        if (mic != nullptr && ! mic->colour.isTransparent())
+            s.setProperty (kitIds::colour, mic->colour.toString(), nullptr);
+        s.setProperty (kitIds::channels, mic != nullptr ? mic->channels : 1, nullptr);
         slots.appendChild (s, nullptr);
     }
     return juce::Result::ok();
@@ -354,6 +388,7 @@ void KitManager::endJob()
 
 void KitManager::publishSnapshot()
 {
+    ++changeCount;
     engine::KitSnapshot::Ptr snapshot (new engine::KitSnapshot());
     snapshot->seed = static_cast<std::uint32_t> (static_cast<int> (kit.getProperty (kitIds::seed, 1))) * 2654435761u +
                      loadGeneration;
@@ -447,6 +482,11 @@ void KitManager::publishSnapshot()
         velocity.extraRangeDb = static_cast<float> (tree.getProperty (kitIds::extraRangeDb, 0.0));
         velocity.lockedLayer = static_cast<int> (tree.getProperty (kitIds::lockedLayer, -1));
         velocity.crossfadeWidth = static_cast<int> (tree.getProperty (kitIds::crossfade, 0));
+        velocity.minVelocity = static_cast<int> (tree.getProperty (kitIds::velMin, 1));
+        velocity.maxVelocity = static_cast<int> (tree.getProperty (kitIds::velMax, 127));
+        velocity.zones = zonesFromString (tree.getProperty (kitIds::zones).toString(), sound->layers.size());
+        velocity.layerEnabled =
+            enabledFromString (tree.getProperty (kitIds::disabledLayers).toString(), sound->layers.size());
 
         std::vector<std::pair<int, int>> ranges;
         std::vector<float> gains;
@@ -481,6 +521,8 @@ juce::Array<int> KitManager::getPadNotes (int pad) const
 void KitManager::setPadProperty (int pad, const juce::Identifier& property, const juce::var& value)
 {
     std::lock_guard<std::recursive_mutex> guard (lock);
+    if (padTree (pad).getProperty (property) == value)
+        return;
     padTree (pad).setProperty (property, value, nullptr);
     publishSnapshot();
 }
@@ -501,6 +543,37 @@ juce::StringArray KitManager::getMicSlotNames() const
         names.set (juce::jlimit (0, 7, static_cast<int> (s.getProperty (kitIds::index))),
                    s.getProperty (kitIds::name).toString());
     return names;
+}
+
+int KitManager::getMicSlot (const juce::String& libraryId, const juce::String& micId) const
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    return slotFor (micKey (libraryId, micId));
+}
+
+std::array<KitManager::MicSlotInfo, 8> KitManager::getMicSlots() const
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    std::array<MicSlotInfo, 8> result {};
+    for (const auto& s : kit.getChildWithName (kitIds::micSlots))
+    {
+        auto& info =
+            result[static_cast<size_t> (juce::jlimit (0, 7, static_cast<int> (s.getProperty (kitIds::index))))];
+        info.assigned = true;
+        info.name = s.getProperty (kitIds::name).toString();
+        info.shortName = s.getProperty (kitIds::shortName).toString();
+        if (info.shortName.isEmpty())
+            info.shortName = info.name.substring (0, 3).toUpperCase();
+        if (const auto colour = s.getProperty (kitIds::colour).toString(); colour.isNotEmpty())
+            info.colour = juce::Colour::fromString (colour);
+        info.stereo = static_cast<int> (s.getProperty (kitIds::channels, 1)) > 1;
+    }
+    for (const auto& sound : loaded)
+        if (sound != nullptr)
+            for (const auto& mic : sound->mics)
+                if (const auto slot = slotFor (micKey (sound->libraryId, mic.id)); juce::isPositiveAndBelow (slot, 8))
+                    result[static_cast<size_t> (slot)].used = true;
+    return result;
 }
 
 bool KitManager::waitUntilLoaded (int timeoutMs)
@@ -691,7 +764,7 @@ std::array<double, engine::maxMicsPerSound> KitManager::getEffectiveAlignment (i
     return effectiveAlignmentLocked (pad);
 }
 
-engine::AlignmentAnalysis KitManager::autoAlign (int pad, int layer, engine::AlignBy by)
+engine::AlignmentAnalysis KitManager::autoAlign (int pad, int layer, engine::AlignBy by, int referenceMic)
 {
     engine::SoundData::Ptr sound;
     {
@@ -701,7 +774,8 @@ engine::AlignmentAnalysis KitManager::autoAlign (int pad, int layer, engine::Ali
     if (sound == nullptr)
         return {};
 
-    const auto analysis = engine::analyseAlignment (*sound, layer, by); // without the lock: may take a moment
+    // Without the lock: may take a moment.
+    const auto analysis = engine::analyseAlignment (*sound, layer, by, 5.0, referenceMic);
 
     std::lock_guard<std::recursive_mutex> guard (lock);
     if (loaded[static_cast<size_t> (pad)] != sound)
@@ -745,5 +819,188 @@ std::optional<std::array<float, 8>> KitManager::getLayerBlend (int pad, int laye
             static_cast<bool> (child.getProperty (kitIds::overridden, false)))
             return weightsFromString (child.getProperty (kitIds::weights).toString());
     return std::nullopt;
+}
+// ---------------------------------------------------------------------------------------------------------------------
+// Velocity zones, sound access, pad copy/paste (M5 GUI)
+
+std::vector<std::pair<int, int>> KitManager::getLibraryZones (int pad) const
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    std::vector<std::pair<int, int>> zones;
+    if (const auto& sound = loaded[static_cast<size_t> (pad)]; sound != nullptr)
+        for (const auto& layer : sound->layers)
+            zones.emplace_back (layer.velLo, layer.velHi);
+    return zones;
+}
+
+std::vector<std::pair<int, int>> KitManager::getZones (int pad) const
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    const auto& sound = loaded[static_cast<size_t> (pad)];
+    if (sound == nullptr)
+        return {};
+    auto zones = zonesFromString (padTree (pad).getProperty (kitIds::zones).toString(), sound->layers.size());
+    return zones.empty() ? getLibraryZones (pad) : zones;
+}
+
+void KitManager::setZones (int pad, const std::vector<std::pair<int, int>>& zones)
+{
+    juce::StringArray parts;
+    for (const auto& [lo, hi] : zones)
+        parts.add (juce::String (lo) + "-" + juce::String (hi));
+    setPadProperty (pad, kitIds::zones, parts.joinIntoString (" "));
+}
+
+std::vector<bool> KitManager::getLayerEnabled (int pad) const
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    const auto& sound = loaded[static_cast<size_t> (pad)];
+    return enabledFromString (padTree (pad).getProperty (kitIds::disabledLayers).toString(),
+                              sound != nullptr ? sound->layers.size() : 0);
+}
+
+void KitManager::setLayerEnabled (int pad, int layer, bool enabled)
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    auto flags = getLayerEnabled (pad);
+    if (! juce::isPositiveAndBelow (layer, static_cast<int> (flags.size())))
+        return;
+    flags[static_cast<size_t> (layer)] = enabled;
+    if (std::none_of (flags.begin(), flags.end(), [] (bool e) { return e; }))
+        return; // the last enabled layer stays (VEL-05)
+    juce::StringArray disabled;
+    for (size_t l = 0; l < flags.size(); ++l)
+        if (! flags[l])
+            disabled.add (juce::String (static_cast<int> (l)));
+    setPadProperty (pad, kitIds::disabledLayers, disabled.joinIntoString (" "));
+}
+
+juce::StringArray KitManager::getLayerNames (int pad) const
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    juce::StringArray names;
+    if (const auto& sound = loaded[static_cast<size_t> (pad)]; sound != nullptr)
+        for (const auto& layer : sound->layers)
+            names.add (layer.name);
+    return names;
+}
+
+engine::SoundData::Ptr KitManager::getPadSound (int pad) const
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    return loaded[static_cast<size_t> (pad)];
+}
+
+engine::MicCovariance KitManager::getCovariance (int pad, int layer) const
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    const auto& sound = loaded[static_cast<size_t> (pad)];
+    if (sound == nullptr)
+        return {};
+    const auto& cache = covarianceCache[static_cast<size_t> (pad)];
+    if (cache.sound == sound.get() && cache.covariance.valid)
+    {
+        // The measured covariance applies only while the timing differs from the library's (MIX-07).
+        const auto offsets = effectiveAlignmentLocked (pad);
+        bool libraryTiming = true;
+        for (size_t m = 0; m < sound->mics.size(); ++m)
+            libraryTiming = libraryTiming && juce::exactlyEqual (offsets[m], sound->mics[m].alignSamples);
+        if (! libraryTiming)
+            return cache.covariance;
+    }
+    if (juce::isPositiveAndBelow (layer, static_cast<int> (sound->layers.size())))
+        return sound->layers[static_cast<size_t> (layer)].covariance;
+    return {};
+}
+
+size_t KitManager::getLoadedBytes() const
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    std::vector<const engine::SoundData*> seen;
+    size_t total = 0;
+    for (const auto& sound : loaded)
+        if (sound != nullptr && std::find (seen.begin(), seen.end(), sound.get()) == seen.end())
+        {
+            seen.push_back (sound.get());
+            total += sound->bytes;
+        }
+    return total;
+}
+
+juce::ValueTree KitManager::copyPad (int pad) const
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    return padTree (pad).createCopy();
+}
+
+void KitManager::pastePad (int pad, const juce::ValueTree& source)
+{
+    if (! source.hasType (kitIds::pad) || ! juce::isPositiveAndBelow (pad, engine::numPads))
+        return;
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    auto copy = source.createCopy();
+    copy.setProperty (kitIds::index, pad, nullptr);
+    copy.setProperty (kitIds::notes, padTree (pad).getProperty (kitIds::notes), nullptr); // MIDI map stays
+
+    // Mic slots for the pasted sound (it may come from another library).
+    if (const auto root = copy.getProperty (kitIds::libraryRoot).toString(); root.isNotEmpty())
+        if (const auto* info = cachedLibrary (juce::File (root)))
+        {
+            const auto soundId = copy.getProperty (kitIds::soundId).toString();
+            for (const auto& entry : info->index.sounds)
+                if (entry.id == soundId && assignMicSlots (info->definition, entry.mics).failed())
+                    return;
+        }
+
+    mergeInto (padTree (pad), copy);
+    covarianceCache[static_cast<size_t> (pad)] = {};
+    startLoading (pad);
+    publishSnapshot();
+}
+
+void KitManager::setResetRoundRobinOnPlay (bool reset)
+{
+    resetRoundRobinSetting = reset;
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    if (static_cast<bool> (kit.getProperty (kitIds::resetRoundRobinOnPlay, true)) == reset)
+        return;
+    kit.setProperty (kitIds::resetRoundRobinOnPlay, reset, nullptr);
+    publishSnapshot();
+}
+
+bool KitManager::getLibrary (const juce::File& root, LibraryInfo& info)
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    if (const auto* cached = cachedLibrary (root))
+    {
+        info = *cached;
+        return true;
+    }
+    return false;
+}
+
+engine::SoundData::Ptr KitManager::loadSound (const juce::File& root, const juce::String& soundId)
+{
+    library::LibraryDefinition libraryDefinition;
+    library::SoundDefinition definition;
+    {
+        std::lock_guard<std::recursive_mutex> guard (lock);
+        const auto* info = cachedLibrary (root);
+        if (info == nullptr)
+            return nullptr;
+        const auto entry = std::find_if (info->index.sounds.begin(), info->index.sounds.end(),
+                                         [&] (const library::IndexEntry& e) { return e.id == soundId; });
+        if (entry == info->index.sounds.end())
+            return nullptr;
+        libraryDefinition = info->definition;
+        if (library::manifest::readFile (root.getChildFile (entry->manifestPath), definition).failed())
+            return nullptr;
+    }
+    juce::AudioFormatManager formats;
+    importer::registerImportFormats (formats);
+    engine::SoundData::Ptr sound;
+    if (engine::loadSound (root, libraryDefinition, definition, formats, sound).failed())
+        return nullptr;
+    return sound;
 }
 } // namespace drumblend::state

@@ -20,8 +20,9 @@ A multi-mic drum sampler plug-in built with JUCE. Users import their own drum re
 | M2 Core engine | ✅ done | Sample-locked multi-mic playback, Direct/Hermite/sinc interpolation, velocity layers and curves, round robins, envelope, choke groups, polyphony and voice stealing, sample-accurate MIDI, debug UI to load sounds onto pads and play them |
 | M3 Blend & phase | ✅ done | Linked / Free blend, blend laws incl. loudness-compensated Smart blend, per-layer mic blends, polarity per mic and per pad, As recorded / Library / Custom alignment, auto-align on the loaded audio, Tight timing, velocity-layer crossfade |
 | M4 Mixer engine | ✅ done (awaiting CI and the Logic / FL multi-out check) | Pad channels with pan, width and balance, mic VCAs, solo/mute matrix with click-free fades, master on Main, peak/RMS/correlation metering, 16 stereo outputs with fallback to Main |
-| M5 GUI | next | Design system, Kit view, Velocity × Mic map, Mixer view, Align view, Browser, Settings |
-| M5b–M8 | planned | Import Wizard, state & presets, memory, release |
+| M5 GUI | ✅ done (awaiting CI and the Logic / FL GUI check) | Design system, header and status bar, Kit view with Velocity × Mic map and blend pad, Mixer view, Align view, Browser with previews, Settings (per-machine file), resizing and 75–200 % scaling |
+| M5b | next | Import Wizard and library management |
+| M6–M8 | planned | State & presets, memory, release |
 
 The macOS build, AU validation (auval) and pluginval pass in CI. Not verified yet: Logic and FL Studio by hand, and imports of real client recordings. See [`docs/HOST_TESTS.md`](docs/HOST_TESTS.md).
 
@@ -130,9 +131,9 @@ CI (`.github/workflows/build.yml`) builds Windows and macOS, runs the tests, plu
 ```
 source/
   PluginProcessor, PluginEditor, PluginEntry   plug-in shell
-  state/        automatable parameters, kit state (KitManager)
+  state/        automatable parameters, kit state (KitManager), settings file, previews
   engine/       playback: sample data, interpolation, velocity, voices, kit snapshots, DrumEngine
-  gui/          design tokens (Theme.h), debug kit view
+  gui/          editor views, controls, meters, LookAndFeel, design tokens (Theme.h), strings (Strings.h)
   library/      library model, JSON manifests, safe names
   dsp/          offline analysis DSP: loudness, onset, lag estimation, resampler
   import/       import pipeline (scan, map, mics, layers, analysis, checks, writer, report, demo generator)

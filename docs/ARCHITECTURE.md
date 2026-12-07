@@ -1,6 +1,6 @@
 # Architecture
 
-How the code is organised today (M0–M4). The target architecture for the engine, mixer and GUI is in `SPEC.md` §7–§15.
+How the code is organised today (M0–M5). The target architecture for the engine, mixer and GUI is in `SPEC.md` §7–§15.
 
 ## Build targets
 
@@ -27,8 +27,33 @@ drumblend-import (console app) ──► drumblend_library
 | `PluginProcessor` | Buses (stereo main + 15 stereo aux, disabled by default), owns the snapshot store, `KitManager` and `DrumEngine`. `processBlock` reads the transport, waits for pending loads in offline renders (ST-09) and hands the engine the channels of every bus the host has enabled. State: `DrumBlendState` → `Parameters` + `Kit` + `Editor` |
 | `state/Parameters` | The 313 automatable parameters of SPEC Appendix A. IDs, order and version hint 1 are frozen (P-6). Includes the fader taper (D-0004) |
 | `state/KitManager` | The kit on the non-audio side (below) |
-| `PluginEditor` + `gui/DebugKitView` | Debug window: open a library, put sounds on pads, play pads, edit the selected pad (incl. output, pan, width, mute, solo), meters as text. Replaced in M5 |
-| `gui/Theme.h` | Design tokens (SPEC §14.2) |
+| `state/Settings` | Per-machine settings file (§13.4, D-0038), shared by all instances; the processor applies it to the engine and kit |
+| `state/PreviewService` + `engine/Preview` | Previews rendered in the background through a private engine, played on Main at −6 dB (D-0041) |
+| `PluginEditor` | The editor (below) |
+
+## Editor (`source/gui/`, M5)
+
+```
+DrumBlendEditor (LookAndFeel, TooltipWindow, VBlankAttachment, DragAndDropContainer)
+└─ content (logical size ≥ 1000 × 640, scaled 75–200 %)
+   ├─ Header        logo, view tabs, CPU / voices / RAM, master meter, settings
+   ├─ KitView       PadGrid │ VelocityMicMap + CurveEditor + velocity settings │ MicBlendPanel (BlendPad) │ playback
+   ├─ MixerView     PadStrip × 16 (scrolling) │ MicStrip × used slots │ MasterStrip (meter, correlation, LUFS)
+   ├─ AlignView     waveforms per mic + sum, offsets, polarity, correlation, auto-align, A/B
+   ├─ BrowserView   libraries, categories, tags │ sound table (drag source) │ preview panel
+   ├─ StatusBar     library / loading / warnings, MIDI light, help text of the hovered control
+   └─ SettingsPanel overlay
+```
+
+| File | Role |
+|---|---|
+| `EditorContext` | Shared by all views: selection (pad, edited layer; GUI-23), the frame tick (meter ballistics, pad flashes, change detection), listeners for selection / kit / parameter / settings changes, clipboards, helpers (pad name and colour, note names, mic colours) |
+| `Controls` | `ValueControl` (fader, knob, bar, mini) with every GUI-22 interaction and an accessibility slider; `ParameterSource` (automatable parameter) or `FunctionSource` (kit state, Linked shares); `ParameterToggle` (Alt-click action); `ChoiceBox` |
+| `Meters` | Level meter (peak + RMS, ticks, clip LED; vertical or horizontal) and correlation meter; repaint only their moving part (D-0045) |
+| `BlendPadMath` | Blend pad geometry: corners, mean-value coordinates, nearest edge (MIX-11/12) |
+| `LookAndFeel`, `Theme.h`, `Strings.h` | Drawing of JUCE widgets, design tokens, every user-visible string |
+
+The GUI reads the engine only through atomics (meters, pad activity, voice count) and edits through the kit and the parameters (GUI-05). Views do nothing on a frame while hidden. Change detection is by counters: `KitManager::getChangeCount()` moves with every kit edit and load-state change; parameter changes (host automation included) set a flag that the next frame turns into `parametersChanged()`.
 
 ## Playback engine (`source/engine/`, M2–M4)
 
@@ -128,7 +153,9 @@ Design rules:
 | Everything else in the import | The calling thread (CLI main thread; later the wizard's worker thread) |
 | Sound loading | `KitManager`'s `juce::ThreadPool` (2 threads, low priority). A finished load rebuilds and publishes the snapshot |
 | Smart covariance (MIX-07) | The same pool. Started when a pad's timing leaves the library's; counts as pending work, so offline renders and tests wait for it |
-| Auto-align | The calling thread (`KitManager::autoAlign`); the M5 Align view calls it from a background thread |
+| Auto-align | The calling thread (`KitManager::autoAlign`); the Align view calls it from its own background thread |
+| Previews | `PreviewService`'s thread (1, low priority): load a browser sound, render through a private engine; the clip is handed to the player on the message thread |
+| Editor | Message thread; one `VBlankAttachment` per editor drives meters and animations (GUI-04) |
 | Snapshot reclamation | Message-thread timer, 4 Hz (`KitManager` → `SnapshotStore::collectGarbage`) |
 | Audio thread | `processBlock` → `DrumEngine::process`. No import code, no allocation, no locks (SPEC §15.1). The one exception is waiting for pending loads during an offline render (ST-09) |
 
@@ -144,6 +171,8 @@ Design rules:
 | `BlendTests` | Blend laws, Linked normalisation, Smart gain against hand-computed values, Free mode, the MIX-05 drag rule, velocity-layer crossfade gains |
 | `PhaseTests` | M3 render tests: T-NULL-2, T-POL-1, polarity flip during playback, T-ALIGN-1/2 (hand-made fixture libraries with band-limited pulses), T-SMART-1 (demo kit and a partly decorrelated close/overhead/room fixture), MIX-07 covariance, auto-align, Tight timing, layer overrides, blend commands, crossfade, M3 kit state |
 | `MixerTests` | M4: pan laws, balance, mute/solo truth table, pan/width/balance renders (mono and stereo mics), mic VCA, mute/solo renders and their 5 ms fades (T-CLICK-1), T-MULTI-1, master on Main only, mono Main, block-size invariance with aux routing, meters and ballistics, T-RT-1 for the mixer |
+| `GuiTests` | M5: blend pad geometry (corners, edge midpoints, centre, round trips), text contrast, editor open time and every view, size and scale presets, the minimum size, accessible titles and tooltips on every control, shared selection and arrow keys, mixer controls (typed values, wheel, exclusive solo, rack = Mic Blend panel), Velocity × Mic map model, curve, Browser (filter, load, drag description, keep blend off), Align view (offsets, polarity), settings reaching the engine, editor frame cost. `[.screenshots]` renders every view to PNG for review |
+| `PreviewTests` | M5: preview = pad render, −6 dB trim, preview player (interrupt, stop, rate change, freeing), preview service and level-matched A/B, browser preview, momentary loudness (EBU Tech 3341 case 1), settings file (round trip, invalid values, damaged file, other instances), velocity zones / disabled layers / vMin in the engine, pad copy/paste, mic slot identity, memory |
 | `EngineTests` | Through the real processor on an imported demo library: T-NULL-1 (bit-exact), T-MIDI-1, T-BLOCK-1 (every block size), T-RR-1, T-CLICK-1 (choke, steal, CC 120), T-RT-1 (no allocations, via `AllocationCounter`), library alignment, velocity maps, round robins, interpolation accuracy, snapshot reclamation, kit state. `[.benchmark]` measures CPU load |
 
 `EngineRig.h` holds the shared demo library and processor rig of the render tests (pan law 0 dB as T-NULL-1 prescribes; buses can be enabled as a host does). `Fixture.h` writes hand-made one-sound libraries with mono or stereo mics. `JuceTestEnvironment.cpp` gives each test run a JUCE message manager. `TestSupport.h` has a temp-folder helper and Catch2 printing for `juce::String`.

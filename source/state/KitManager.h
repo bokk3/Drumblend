@@ -51,6 +51,10 @@ public:
 
     // Libraries.
     juce::Result openLibrary (const juce::File& root, LibraryInfo& info);
+    // Cached library (opened on first use); false if the folder is not a library.
+    bool getLibrary (const juce::File& root, LibraryInfo& info);
+    // Loads a sound that is not on a pad (Browser preview). Any non-audio thread; nullptr on failure.
+    engine::SoundData::Ptr loadSound (const juce::File& root, const juce::String& soundId);
 
     // Pads.
     juce::Result assignSound (int pad, const juce::File& libraryRoot, const juce::String& soundId);
@@ -62,7 +66,19 @@ public:
     void setPadProperty (int pad, const juce::Identifier& property, const juce::var& value);
     juce::var getPadProperty (int pad, const juce::Identifier& property) const;
 
-    juce::StringArray getMicSlotNames() const; // index = parameter slot
+    juce::StringArray getMicSlotNames() const;                                       // index = parameter slot
+    int getMicSlot (const juce::String& libraryId, const juce::String& micId) const; // -1 = none
+
+    // Kit mic slot table for the GUI (LIB-14): identity from library.json; `used` = a loaded sound plays through it.
+    struct MicSlotInfo
+    {
+        juce::String name, shortName;
+        juce::Colour colour; // transparent = none given (the GUI uses its fallback colour)
+        bool assigned = false;
+        bool used = false;
+        bool stereo = false;
+    };
+    std::array<MicSlotInfo, 8> getMicSlots() const;
 
     // The loaded sound's mics: id and kit mic slot (-1 = none), in sound mic order. Empty while not loaded.
     struct PadMic
@@ -85,11 +101,38 @@ public:
 
     // Auto-align (§10.5) on the loaded sound; applies confident results as Custom alignment and polarity flips.
     // Runs on the calling thread (not the message thread for long sounds): the GUI calls it in the background.
-    engine::AlignmentAnalysis autoAlign (int pad, int layer = -1, engine::AlignBy by = engine::AlignBy::correlation);
+    // referenceMic: sound mic index (-1 = the library's reference mic).
+    engine::AlignmentAnalysis autoAlign (int pad, int layer = -1, engine::AlignBy by = engine::AlignBy::correlation,
+                                         int referenceMic = -1);
 
     // Per-layer blend override (VEL-15, MIX-09): raw weights per kit mic slot; nullopt = Inherit.
     void setLayerBlend (int pad, int layer, const std::optional<std::array<float, 8>>& raw);
     std::optional<std::array<float, 8>> getLayerBlend (int pad, int layer) const;
+
+    // Velocity zones (VEL-03..05): per layer (lo, hi) in shaped velocity; empty = the library's ranges.
+    std::vector<std::pair<int, int>> getLibraryZones (int pad) const;
+    std::vector<std::pair<int, int>> getZones (int pad) const; // in effect (custom or library), before disabling
+    void setZones (int pad, const std::vector<std::pair<int, int>>& zones); // empty = reset to library
+    std::vector<bool> getLayerEnabled (int pad) const;                      // one entry per layer
+    void setLayerEnabled (int pad, int layer, bool enabled);
+    juce::StringArray getLayerNames (int pad) const;
+
+    // The loaded sound (immutable sample data) for waveform views and previews; nullptr while not loaded.
+    engine::SoundData::Ptr getPadSound (int pad) const;
+    // Covariance Smart uses for the pad's current timing (MIX-07), or the library's for that layer.
+    engine::MicCovariance getCovariance (int pad, int layer) const;
+    // Sample memory of the loaded sounds (each sound counted once).
+    size_t getLoadedBytes() const;
+
+    // Copy / paste a whole pad (sound and settings); the target keeps its index.
+    juce::ValueTree copyPad (int pad) const;
+    void pastePad (int pad, const juce::ValueTree& source);
+
+    // Global setting (§13.4), applied to the kit; also re-applied after a state restore.
+    void setResetRoundRobinOnPlay (bool reset);
+
+    // Increases with every kit edit and load-state change: the GUI refreshes when it moves.
+    std::uint32_t getChangeCount() const noexcept { return changeCount.load(); }
 
     bool isLoading() const noexcept { return pendingLoads.load() > 0; }
     bool waitUntilLoaded (int timeoutMs); // ST-09 (offline render) and tests
@@ -133,6 +176,8 @@ private:
     std::array<CovarianceCache, engine::numPads> covarianceCache;
 
     std::atomic<int> pendingLoads { 0 };
+    std::atomic<std::uint32_t> changeCount { 0 };
+    std::atomic<bool> resetRoundRobinSetting { true };
     std::atomic<double> longestSeconds { 0.0 };
     juce::WaitableEvent idle { true };
     juce::ThreadPool loader { juce::ThreadPoolOptions {}
@@ -150,6 +195,8 @@ const juce::Identifier slot { "Slot" };
 const juce::Identifier index { "index" };
 const juce::Identifier key { "key" };
 const juce::Identifier name { "name" };
+const juce::Identifier shortName { "short" };
+const juce::Identifier channels { "channels" };
 const juce::Identifier seed { "seed" };
 const juce::Identifier resetRoundRobinOnPlay { "resetRoundRobinOnPlay" };
 const juce::Identifier libraryRoot { "libraryRoot" };
@@ -177,8 +224,14 @@ const juce::Identifier blendLaw { "blendLaw" };       // "library" | "linear" | 
 const juce::Identifier polarity { "polarity" };       // pad polarity switch (PH-11), bool
 const juce::Identifier tightTiming { "tightTiming" }; // PH-13, bool
 const juce::Identifier preRollMs { "preRollMs" };
-const juce::Identifier crossfade { "crossfade" }; // VEL-13 width in velocity steps
-const juce::Identifier output { "output" };       // MXR-09 output bus: 0 = Main, k = Aux k+1
+const juce::Identifier crossfade { "crossfade" };           // VEL-13 width in velocity steps
+const juce::Identifier output { "output" };                 // MXR-09 output bus: 0 = Main, k = Aux k+1
+const juce::Identifier padName { "padName" };               // user name of the pad (empty = from the sound)
+const juce::Identifier colour { "colour" };                 // pad colour, "#RRGGBB" (empty = default)
+const juce::Identifier zones { "zones" };                   // VEL-04 custom zones "lo-hi lo-hi ..." (empty = library)
+const juce::Identifier disabledLayers { "disabledLayers" }; // VEL-05 "0 3 ..."
+const juce::Identifier velMin { "velMin" };                 // VEL-01 vMin
+const juce::Identifier velMax { "velMax" };                 // VEL-01 vMax
 // Pad children: <Mic id flip align/> per sound mic, <Layer index override weights/> per layer.
 const juce::Identifier mic { "Mic" };
 const juce::Identifier id { "id" };

@@ -32,7 +32,9 @@ struct AlignmentAnalysis
 };
 
 // §10.5 on the hits of one layer (-1 = loudest), all round robins. Search range +-maxLagMs.
-AlignmentAnalysis analyseAlignment (const SoundData& sound, int layer, AlignBy by, double maxLagMs = 5.0);
+// referenceMic: sound mic index to align to; -1 = the library's reference mic.
+AlignmentAnalysis analyseAlignment (const SoundData& sound, int layer, AlignBy by, double maxLagMs = 5.0,
+                                    int referenceMic = -1);
 
 // MIX-07: normalised covariance of the K-weighted mics as the engine plays them with the given start offsets
 // (source samples per sound mic) and the library polarity, window onset .. onset + 300 ms, mean over the round robins

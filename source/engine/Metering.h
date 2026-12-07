@@ -73,4 +73,62 @@ private:
     int firstFrame = 0, numFrames = 0;
     Frame total;
 };
+
+// Momentary loudness of the master (§11.1, a Should; ITU-R BS.1770 / EBU R 128): the audio thread K-weights the Main
+// bus and accumulates the mean square; the GUI keeps a 400 ms window.
+class LoudnessTap
+{
+public:
+    void prepare (double sampleRate) noexcept; // non-audio thread, before processing
+    void reset() noexcept;                     // filter state (audio thread or before processing)
+
+    // Audio thread. right may equal left (mono content counts on both channels, as BS.1770 sums channels).
+    void add (const float* left, const float* right, int numSamples) noexcept;
+
+    struct Reading
+    {
+        double sumSquares = 0.0; // K-weighted, summed over both channels
+        int samples = 0;
+    };
+    Reading take() noexcept; // GUI thread
+
+private:
+    struct Biquad
+    {
+        double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+    };
+    struct State
+    {
+        double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    };
+    static double run (const Biquad& f, State& s, double x) noexcept;
+
+    Biquad shelf, highPass;
+    std::array<std::array<State, 2>, 2> state {}; // [channel][stage]
+    std::atomic<float> sumSquares { 0.0f };
+    std::atomic<int> samples { 0 };
+};
+
+class LoudnessMeter
+{
+public:
+    static constexpr double windowSeconds = 0.4; // momentary (EBU R 128)
+    static constexpr float floorLufs = -100.0f;
+
+    void update (const LoudnessTap::Reading& reading, double elapsedSeconds, double sampleRate) noexcept;
+    void reset() noexcept;
+    float getMomentaryLufs() const noexcept { return lufs; }
+
+private:
+    struct Frame
+    {
+        double sum = 0.0;
+        long long samples = 0;
+    };
+    static constexpr int maxFrames = 128;
+    std::array<Frame, maxFrames> frames {};
+    int firstFrame = 0, numFrames = 0;
+    Frame total;
+    float lufs = floorLufs;
+};
 } // namespace drumblend::engine

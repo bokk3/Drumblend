@@ -26,17 +26,34 @@ Manual host test log (SPEC §17.3). One row per run. Result: ✅ pass · ⚠️ 
 6. Change the buffer size and sample rate during playback; bounce/export right after opening the project (no missing hits, ST-09).
 7. Save, close, reopen: the pads reload their sounds and settings.
 
+## M5 GUI test
+
+Part of the M5 Definition of Done (§19): clickable end to end in the hosts, editor performance in a real window.
+
+1. **Open and close** the editor ten times in Logic and in FL Studio (also with the transport running): it opens at once, nothing flickers, no crash. The size and the view of the last session come back.
+2. **Resize** by dragging the corner down to the minimum and up to full screen: every view reflows, nothing overlaps. Settings → Window scale 75 % … 200 %: sharp text and lines on a Retina / HiDPI screen.
+3. **Kit view**: click pads at different heights (louder towards the top); arrow keys move the selection (note whether the host swallows the keys). Drag a sound from the Browser onto a pad. Right-click a pad: rename, colour, copy/paste, clear.
+4. **Velocity × Mic map**: play a MIDI loop; the marker and the played layer light up. Drag a boundary (Shift = fine), double-click to type one, disable a layer, lock a layer, *Reset velocity ranges*. Click a layer, set Override, change its blend on the blend pad; the row's bar follows.
+5. **Mic Blend**: drag the blend pad's puck (corners = 100 %, edge midpoints = 50/50, Shift stays on an edge, double-click a corner). The Mixer's mic rack shows the same values. Copy blend to all pads; paste blend.
+6. **Mixer**: faders with drag / Shift-drag / double-click / Alt-click / Ctrl(Cmd)-click to type / wheel; Alt-click a solo (exclusive); mute and solo mic VCAs; routing boxes and the warning triangle (see the M4 test); master correlation and LUFS readout.
+7. **Align view**: drag a mic's waveform (Shift = fine) and hear the difference with *Play sum*; A/B aligned / as recorded; *Auto-align*; *Reset to library*; Ø per mic.
+8. **Browser**: add a library folder, filter by category, tag and search, preview by layer and by single mic (plays on Main at −6 dB, the next preview interrupts), load by double-click and by *Load to pad*, with and without *Keep pad blend when swapping*.
+9. **Settings**: change pan law, quality, note names (FL users: C5 = 60), tooltips off/on. Open a second instance: it picks up the changes.
+10. **Text input in hosts**: Ctrl/Cmd-click a fader and type a value, search in the Browser, rename a pad. FL Studio and Logic sometimes keep keystrokes for themselves; note any that do not reach the plug-in.
+11. **GUI CPU**: Mixer view open, a dense loop playing on all pads: the host's process uses at most about 5 % more of one core than with the editor closed (Activity Monitor on macOS, Task Manager → Details on Windows).
+12. **Accessibility** (spot check): VoiceOver (macOS) or Narrator (Windows) reads the names and values of faders, knobs and buttons.
+
 ## M4 mixer & multi-out test
 
 Part of the M4 Definition of Done (§19): multi-out verified by hand in Logic and FL Studio.
 
-1. **Logic**: insert DrumBlend as *Multi Output (16x Stereo)*. In the debug window route pad 1 to Aux 3, then add the aux channel strips in Logic's mixer (the + on the instrument's channel strip). Pad 1 plays only on the Aux 3 strip; the other pads stay on the main strip.
-2. **Logic**: the same with the plain *Stereo* variant: pad 1 plays on the main output, and the debug window says "Aux 3 not active in host -> playing on Main".
+1. **Logic**: insert DrumBlend as *Multi Output (16x Stereo)*. In the Kit view (Output) or the Mixer view (routing box at the top of the strip) route pad 1 to Aux 3, then add the aux channel strips in Logic's mixer (the + on the instrument's channel strip). Pad 1 plays only on the Aux 3 strip; the other pads stay on the main strip.
+2. **Logic**: the same with the plain *Stereo* variant: pad 1 plays on the main output; the Mixer strip shows a warning triangle on its routing box and the Kit view says "Aux 3 not active in host → playing on Main".
 3. **FL Studio**: wrapper → *Processing* → enable the outputs and send output 3 to its own mixer insert. Pad 1 on Aux 3 plays only there. Disable that output again: pad 1 falls back to Main.
 4. Pan a pad hard left and right, and set width 0 % / 200 % on a pad with a stereo mic (e.g. overheads): no clicks while moving; 0 % sounds mono.
 5. Mute and solo pads, and automate a mic VCA (`Mic n Level`): changes are smooth and read back exactly from automation.
 6. Master level at −∞: Main is silent, pads on aux outputs keep playing.
-7. Meters (text line in the debug window): pad and master peaks follow the playing; CLIP appears above 0 dBFS and stays latched.
+7. Meters (Mixer view): pad and master meters follow the playing; the red clip LED lights above 0 dBFS and stays until clicked.
 8. Save, close, reopen: pad outputs are restored.
 
 ## M3 blend & phase smoke test

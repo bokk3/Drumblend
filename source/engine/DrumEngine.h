@@ -80,13 +80,16 @@ public:
     struct PadActivity
     {
         std::atomic<std::uint32_t> triggers { 0 };
-        std::atomic<int> velocity { 0 };
+        std::atomic<int> velocity { 0 };         // as received
+        std::atomic<float> shapedVelocity { 0 }; // after the curve (VEL-01), the axis of the layer zones
+        std::atomic<int> layer { -1 };           // layer that played (-1 = none), GUI-15
     };
     const PadActivity& getPadActivity (int pad) const noexcept { return activity[static_cast<size_t> (pad)]; }
 
     // Meters (MXR-13/14): post-fader pad channels and the Main bus after the master fader. The GUI take()s them.
     MeterTap& getPadMeter (int pad) noexcept { return padMeters[static_cast<size_t> (pad)]; }
     MeterTap& getMasterMeter() noexcept { return masterMeter; }
+    LoudnessTap& getMasterLoudness() noexcept { return masterLoudness; }
     double getSampleRate() const noexcept { return sampleRate; }
 
 private:
@@ -152,5 +155,6 @@ private:
     std::array<PadActivity, numPads> activity;
     std::array<MeterTap, numPads> padMeters;
     MeterTap masterMeter;
+    LoudnessTap masterLoudness;
 };
 } // namespace drumblend::engine

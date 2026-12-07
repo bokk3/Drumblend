@@ -31,4 +31,18 @@ void resetLayer (KitManager& kit, int pad, int layer);
 void copyBlendToPads (juce::AudioProcessorValueTreeState& parameters, KitManager& kit, int source,
                       const juce::Array<int>& targets);
 juce::Array<int> padsWithSameCategory (const KitManager& kit, int pad); // excluding `pad`
+
+// The blend being edited: the pad's (layer < 0) or a layer's effective raw weights; setting a layer's creates its
+// override.
+Weights getEditWeights (juce::AudioProcessorValueTreeState& parameters, const KitManager& kit, int pad, int layer);
+void setEditWeights (juce::AudioProcessorValueTreeState& parameters, KitManager& kit, int pad, int layer,
+                     const Weights& raw);
+
+// Linked shares per kit slot: raw weights normalised over the slots the pad's sound uses (0 elsewhere; all 0 if the
+// sum is 0).
+Weights shares (const Weights& raw, const std::vector<KitManager::PadMic>& mics);
+
+// GUI-43 off: the library's default weights, alignment and blend law for a sound just put on the pad (its mics).
+void applyLibraryDefaults (juce::AudioProcessorValueTreeState& parameters, KitManager& kit, int pad,
+                           const library::LibraryDefinition& library, const juce::StringArray& micIds);
 } // namespace drumblend::state::blend

@@ -47,11 +47,12 @@ double median (std::vector<double> values)
 }
 } // namespace
 
-AlignmentAnalysis analyseAlignment (const SoundData& sound, int layerIndex, AlignBy by, double maxLagMs)
+AlignmentAnalysis analyseAlignment (const SoundData& sound, int layerIndex, AlignBy by, double maxLagMs,
+                                    int referenceMic)
 {
     AlignmentAnalysis result;
     result.layer = resolveLayer (sound, layerIndex);
-    result.referenceMic = sound.referenceMic;
+    result.referenceMic = referenceMic >= 0 ? referenceMic : sound.referenceMic;
     const auto numMics = std::min (static_cast<int> (sound.mics.size()), maxMicsPerSound);
     result.mics.resize (static_cast<size_t> (numMics));
     if (result.layer < 0 || ! juce::isPositiveAndBelow (result.referenceMic, numMics))

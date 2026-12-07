@@ -19,6 +19,7 @@ const juce::Identifier pluginVersion { "pluginVersion" };
 const juce::Identifier width { "width" };
 const juce::Identifier height { "height" };
 const juce::Identifier lastLibrary { "lastLibrary" };
+const juce::Identifier scale { "scale" };
 } // namespace prop
 
 engine::EngineParameterRefs bindParameters (juce::AudioProcessorValueTreeState& state)
@@ -59,6 +60,29 @@ DrumBlendProcessor::DrumBlendProcessor()
     , engine (snapshots)
 {
     engine.bindParameters (bindParameters (parameters));
+
+    const auto global = settings->get();
+    lastEditorWidth = global.editorWidth;
+    lastEditorHeight = global.editorHeight;
+    editorScale = global.guiScale;
+    applySettings();
+    settings->addChangeListener (this);
+}
+
+DrumBlendProcessor::~DrumBlendProcessor()
+{
+    settings->removeChangeListener (this);
+}
+
+void DrumBlendProcessor::applySettings()
+{
+    const auto s = settings->get();
+    engine.setRealtimeQuality (s.realtimeQuality);
+    engine.setOfflineQuality (s.offlineQuality);
+    engine.setStealFadeMs (s.stealFadeMs);
+    engine.setPanLaw (s.panLaw);
+    kit.setResetRoundRobinOnPlay (s.resetRoundRobinOnPlay);
+    previews.setRenderSettings (getSampleRate(), s.panLaw);
 }
 
 DrumBlendProcessor::BusesProperties DrumBlendProcessor::makeBusesProperties()
@@ -79,7 +103,9 @@ const juce::String DrumBlendProcessor::getName() const
 
 void DrumBlendProcessor::prepareToPlay (double sampleRate, int maximumExpectedSamplesPerBlock)
 {
-    engine.prepare (sampleRate, maximumExpectedSamplesPerBlock);
+    engine.prepare (sampleRate, maximumExpectedSamplesPerBlock, settings->get().maxVoices);
+    loadMeasurer.reset (sampleRate, maximumExpectedSamplesPerBlock);
+    previews.setRenderSettings (sampleRate, settings->get().panLaw);
 }
 
 void DrumBlendProcessor::releaseResources()
@@ -118,6 +144,7 @@ bool DrumBlendProcessor::isBusesLayoutSupported (const BusesLayout& layouts) con
 void DrumBlendProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
+    const juce::AudioProcessLoadMeasurer::ScopedTimer loadTimer (loadMeasurer, buffer.getNumSamples());
     buffer.clear();
 
     // ST-09: an offline bounce waits for sounds that are still loading instead of rendering missing hits.
@@ -145,6 +172,7 @@ void DrumBlendProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         out.right = channels > 1 ? buffer.getWritePointer (first + 1) : out.left;
     }
     engine.process (outputs, buffer.getNumSamples(), midi, playing, offline);
+    previewPlayer.mix (outputs[0].left, outputs[0].right, buffer.getNumSamples(), getSampleRate()); // GUI-42
     midi.clear();
 }
 
@@ -170,6 +198,7 @@ void DrumBlendProcessor::getStateInformation (juce::MemoryBlock& destData)
     juce::ValueTree editor { editorTreeType };
     editor.setProperty (prop::width, lastEditorWidth.load(), nullptr);
     editor.setProperty (prop::height, lastEditorHeight.load(), nullptr);
+    editor.setProperty (prop::scale, editorScale.load(), nullptr);
     editor.setProperty (prop::lastLibrary, getLastLibraryFolder(), nullptr);
     state.appendChild (editor, nullptr);
 
@@ -199,6 +228,7 @@ void DrumBlendProcessor::setStateInformation (const void* data, int sizeInBytes)
     {
         setLastEditorSize (editor.getProperty (prop::width, defaultEditorWidth),
                            editor.getProperty (prop::height, defaultEditorHeight));
+        setEditorScale (static_cast<float> (editor.getProperty (prop::scale, editorScale.load())));
         setLastLibraryFolder (editor.getProperty (prop::lastLibrary).toString());
     }
 }
@@ -212,6 +242,11 @@ void DrumBlendProcessor::setLastEditorSize (int width, int height) noexcept
 juce::Point<int> DrumBlendProcessor::getLastEditorSize() const noexcept
 {
     return { lastEditorWidth.load(), lastEditorHeight.load() };
+}
+
+void DrumBlendProcessor::setEditorScale (float scale) noexcept
+{
+    editorScale = juce::jlimit (0.75f, 2.0f, std::isfinite (scale) ? scale : 1.0f);
 }
 } // namespace drumblend
 

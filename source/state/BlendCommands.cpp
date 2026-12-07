@@ -119,4 +119,51 @@ juce::Array<int> padsWithSameCategory (const KitManager& kit, int pad)
             pads.add (p);
     return pads;
 }
+
+Weights getEditWeights (juce::AudioProcessorValueTreeState& parameters, const KitManager& kit, int pad, int layer)
+{
+    return layer < 0 ? getPadWeights (parameters, pad) : getLayerWeights (parameters, kit, pad, layer);
+}
+
+void setEditWeights (juce::AudioProcessorValueTreeState& parameters, KitManager& kit, int pad, int layer,
+                     const Weights& raw)
+{
+    if (layer < 0)
+        setPadWeights (parameters, pad, raw);
+    else
+        kit.setLayerBlend (pad, layer, raw);
+}
+
+Weights shares (const Weights& raw, const std::vector<KitManager::PadMic>& mics)
+{
+    Weights result {};
+    float total = 0.0f;
+    for (const auto& mic : mics)
+        if (juce::isPositiveAndBelow (mic.slot, params::maxMicSlots))
+            total += raw[static_cast<size_t> (mic.slot)];
+    if (total <= 0.0f)
+        return result;
+    for (const auto& mic : mics)
+        if (juce::isPositiveAndBelow (mic.slot, params::maxMicSlots))
+            result[static_cast<size_t> (mic.slot)] = raw[static_cast<size_t> (mic.slot)] / total;
+    return result;
+}
+
+void applyLibraryDefaults (juce::AudioProcessorValueTreeState& parameters, KitManager& kit, int pad,
+                           const library::LibraryDefinition& library, const juce::StringArray& micIds)
+{
+    Weights raw {};
+    float total = 0.0f;
+    for (const auto& id : micIds)
+        if (const auto slot = kit.getMicSlot (library.id, id); juce::isPositiveAndBelow (slot, params::maxMicSlots))
+            if (const auto* definition = library.findMic (id))
+            {
+                raw[static_cast<size_t> (slot)] = definition->defaultWeight;
+                total += definition->defaultWeight;
+            }
+    if (total > 0.0f)
+        setPadWeights (parameters, pad, raw);
+    kit.setPadProperty (pad, kitIds::alignment, library.defaultAlignmentMode);
+    kit.setPadProperty (pad, kitIds::blendLaw, "library");
+}
 } // namespace drumblend::state::blend

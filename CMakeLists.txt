@@ -93,6 +93,8 @@ set(DRUMBLEND_CORE_SOURCES
     source/state/Parameters.cpp
     source/state/KitManager.cpp
     source/state/BlendCommands.cpp
+    source/state/Settings.cpp
+    source/state/PreviewService.cpp
     source/engine/Blend.cpp
     source/engine/PhaseAnalysis.cpp
     source/engine/SoundData.cpp
@@ -103,7 +105,21 @@ set(DRUMBLEND_CORE_SOURCES
     source/engine/Mixer.cpp
     source/engine/Metering.cpp
     source/engine/DrumEngine.cpp
-    source/gui/DebugKitView.cpp)
+    source/engine/Preview.cpp
+    source/gui/LookAndFeel.cpp
+    source/gui/Controls.cpp
+    source/gui/Meters.cpp
+    source/gui/BlendPadMath.cpp
+    source/gui/EditorContext.cpp
+    source/gui/Header.cpp
+    source/gui/PadGrid.cpp
+    source/gui/VelocityMap.cpp
+    source/gui/MicBlendPanel.cpp
+    source/gui/KitView.cpp
+    source/gui/MixerView.cpp
+    source/gui/AlignView.cpp
+    source/gui/BrowserView.cpp
+    source/gui/SettingsPanel.cpp)
 
 add_library(drumblend_core INTERFACE)
 target_sources(drumblend_core INTERFACE ${DRUMBLEND_CORE_SOURCES})
@@ -191,6 +207,8 @@ if(DRUMBLEND_BUILD_TESTS)
         tests/BlendTests.cpp
         tests/PhaseTests.cpp
         tests/MixerTests.cpp
+        tests/GuiTests.cpp
+        tests/PreviewTests.cpp
         tests/AllocationCounter.cpp)
 
     juce_add_console_app(DrumBlendTests PRODUCT_NAME "DrumBlendTests")

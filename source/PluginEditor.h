@@ -1,14 +1,28 @@
 #pragma once
 
-#include "gui/DebugKitView.h"
+#include "gui/EditorContext.h"
+#include "gui/LookAndFeel.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
 namespace drumblend
 {
 class DrumBlendProcessor;
+class Header;
+class StatusBar;
+class KitView;
+class MixerView;
+class AlignView;
+class BrowserView;
+class SettingsPanel;
 
-class DrumBlendEditor final : public juce::AudioProcessorEditor
+// The editor (SPEC §14): header, the active view, status bar, settings overlay. Laid out at a logical size of at least
+// 1000 x 640 and scaled by the window scale (75-200 %, GUI-01). One frame clock drives every meter and animation
+// (GUI-04). No file I/O in the constructor (GUI-03).
+class DrumBlendEditor final : public juce::AudioProcessorEditor,
+                              public juce::DragAndDropContainer,
+                              private juce::Timer,
+                              private EditorContext::Listener
 {
 public:
     static constexpr int minWidth = 1000;
@@ -17,15 +31,49 @@ public:
     static constexpr int maxHeight = 2400;
 
     explicit DrumBlendEditor (DrumBlendProcessor& processorToEdit);
-    ~DrumBlendEditor() override = default;
+    ~DrumBlendEditor() override;
 
     void paint (juce::Graphics& g) override;
     void resized() override;
 
+    void showView (View view);
+    View getView() const noexcept { return currentView; }
+    void showSettings (bool show);
+    void setWindowScale (float scale);
+    float getWindowScale() const noexcept { return scale; }
+
+    // For tests.
+    EditorContext& getContext() noexcept { return *context; }
+    juce::Component& getContent() noexcept { return content; }
+    void tickForTesting() { context->tick(); }
+    KitView& getKitView() noexcept { return *kitView; }
+    MixerView& getMixerView() noexcept { return *mixerView; }
+    AlignView& getAlignView() noexcept { return *alignView; }
+    BrowserView& getBrowserView() noexcept { return *browserView; }
+    SettingsPanel& getSettingsPanel() noexcept { return *settingsPanel; }
+    StatusBar& getStatusBar() noexcept { return *statusBar; }
+
 private:
+    void timerCallback() override; // saves the window size as the global default, shortly after a resize
+    void settingsChanged() override;
+    void updateTooltips();
+
     DrumBlendProcessor& drumBlendProcessor;
+    DrumBlendLookAndFeel lookAndFeel; // outlives every child
+    std::unique_ptr<EditorContext> context;
+    juce::Component content; // logical coordinates; the editor scales it
+    std::unique_ptr<Header> header;
+    std::unique_ptr<StatusBar> statusBar;
+    std::unique_ptr<KitView> kitView;
+    std::unique_ptr<MixerView> mixerView;
+    std::unique_ptr<AlignView> alignView;
+    std::unique_ptr<BrowserView> browserView;
+    std::unique_ptr<SettingsPanel> settingsPanel;
+    std::unique_ptr<juce::TooltipWindow> tooltipWindow;
+    std::unique_ptr<juce::VBlankAttachment> vblank;
+    View currentView = View::kit;
+    float scale = 1.0f;
     bool persistSize = false;
-    DebugKitView kitView;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DrumBlendEditor)
 };

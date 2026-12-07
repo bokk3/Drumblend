@@ -48,7 +48,8 @@ struct PadConfig
     float releaseMs = 200.0f;
     // Sound mic index -> kit mic slot (LIB-14); -1 = no slot.
     std::array<int, maxMicsPerSound> micSlot { -1, -1, -1, -1, -1, -1, -1, -1 };
-    int output = 0; // output bus (MXR-09): 0 = Main, k = Aux k+1
+    int output = 0;            // output bus (MXR-09): 0 = Main, k = Aux k+1
+    int forcedRoundRobin = -1; // >= 0: always this take (previews of one hit, GUI-30/33); -1 = round robin
 };
 
 class KitSnapshot : public juce::ReferenceCountedObject

@@ -60,7 +60,9 @@ std::unique_ptr<juce::AudioProcessorParameterGroup> makePadGroup (int padIndex)
 
     group->addChild (std::make_unique<juce::AudioParameterFloat> (
         makeId (padId (padIndex, pad::width)), padName + " Width", juce::NormalisableRange<float> (0.0f, 200.0f),
-        100.0f, juce::AudioParameterFloatAttributes().withLabel ("%")));
+        100.0f,
+        juce::AudioParameterFloatAttributes().withLabel ("%").withStringFromValueFunction (
+            [] (float value, int) { return juce::String (juce::roundToInt (value)); })));
 
     group->addChild (std::make_unique<juce::AudioParameterInt> (makeId (padId (padIndex, pad::tune)), padName + " Tune",
                                                                 -24, 24, 0,
@@ -68,17 +70,25 @@ std::unique_ptr<juce::AudioProcessorParameterGroup> makePadGroup (int padIndex)
 
     group->addChild (std::make_unique<juce::AudioParameterFloat> (
         makeId (padId (padIndex, pad::fine)), padName + " Fine", juce::NormalisableRange<float> (-100.0f, 100.0f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("ct")));
+        juce::AudioParameterFloatAttributes().withLabel ("ct").withStringFromValueFunction (
+            [] (float value, int)
+            {
+                const auto rounded = juce::roundToInt (value);
+                return (rounded > 0 ? "+" : "") + juce::String (rounded);
+            })));
 
     group->addChild (std::make_unique<juce::AudioParameterFloat> (
         makeId (padId (padIndex, pad::start)), padName + " Start", juce::NormalisableRange<float> (0.0f, 50.0f), 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("ms")));
+        juce::AudioParameterFloatAttributes().withLabel ("ms").withStringFromValueFunction (
+            [] (float value, int) { return juce::String (value, 1); })));
 
     auto attackRange = juce::NormalisableRange<float> (0.0f, 200.0f);
     attackRange.setSkewForCentre (20.0f);
     group->addChild (std::make_unique<juce::AudioParameterFloat> (
         makeId (padId (padIndex, pad::attack)), padName + " Attack", attackRange, 0.0f,
-        juce::AudioParameterFloatAttributes().withLabel ("ms")));
+        juce::AudioParameterFloatAttributes().withLabel ("ms").withStringFromValueFunction (
+            [] (float value, int)
+            { return value < 10.0f ? juce::String (value, 1) : juce::String (juce::roundToInt (value)); })));
 
     auto decayRange = juce::NormalisableRange<float> (decayMinSeconds, decayOffSeconds);
     decayRange.setSkewForCentre (1.0f);

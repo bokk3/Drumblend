@@ -172,7 +172,7 @@ Decisions taken where the spec was silent, ambiguous or had to change. Newest at
 
 ## D-0032 — Pan law curves and where the setting lives
 - Context: MXR-02 names the centre levels (0 / −3 / −4.5 / −6 dB) but not the curves.
-- Decision: With `x` = 0 (hard left) … 1 (hard right): −3 dB = cos/sin of `x·π/2` (constant power); −6 dB = `1−x` / `x`; −4.5 dB = the geometric mean of those two; 0 dB = the sine/cosine balance curve (1 on the near side, cos on the far side). Hard left is always exactly (1, 0). The law is a per-machine setting (§13.4), default −3 dB; until the settings file exists (M6) it is an engine setting (`DrumEngine::setPanLaw`) that is not saved. The render tests use 0 dB, as T-NULL-1 prescribes.
+- Decision: With `x` = 0 (hard left) … 1 (hard right): −3 dB = cos/sin of `x·π/2` (constant power); −6 dB = `1−x` / `x`; −4.5 dB = the geometric mean of those two; 0 dB = the sine/cosine balance curve (1 on the near side, cos on the far side). Hard left is always exactly (1, 0). The law is a per-machine setting (§13.4), default −3 dB, saved in the settings file since M5 (D-0038). The render tests use 0 dB, as T-NULL-1 prescribes.
 - Spec refs: MXR-02, §13.4, T-NULL-1
 
 ## D-0033 — Mixer gain stages
@@ -199,5 +199,50 @@ Decisions taken where the spec was silent, ambiguous or had to change. Newest at
 - Spec refs: MXR-13, MXR-14
 
 ## D-0037 — Moved out of M4
-- Purge (MXR-06) unloads sample memory and comes with memory management (M7, where §19 lists it). Exclusive solo on Alt-click (MXR-08), the meter drawing and the routing warning icon are GUI (M5); the M4 debug window shows meters and the fallback as text. Momentary LUFS on the master is a Should and comes with the M5 mixer view if time allows. Saving the pan law comes with the settings file (M6).
+- Purge (MXR-06) unloads sample memory and comes with memory management (M7, where §19 lists it). Exclusive solo on Alt-click (MXR-08), the meter drawing and the routing warning icon are GUI (M5); the M4 debug window shows meters and the fallback as text. Momentary LUFS on the master is a Should and comes with the M5 mixer view if time allows (it did, D-0043). Saving the pan law comes with the settings file (M6; it came with M5, D-0038).
 - Spec refs: MXR-06, MXR-08, §11.1, §13.4
+
+## D-0038 — The settings file arrives with M5
+- Context: §19 lists the Settings panel under M5 but no milestone names the settings file (§13.4); D-0032 had put it in M6.
+- Decision: `state::Settings` (one per machine, shared by every instance) holds what the M5 Settings panel edits: library folders, interpolation quality (playing and bounce), max voices, steal fade, pan law, note-name convention, window scale and default size, tooltips, Reset RR on play, and Keep pad blend (GUI-43). JSON with a schema version; invalid values keep their defaults. Writes go to a temporary file that is renamed over the target (ST-11); other instances re-read the file when it changes (checked every 2 s, last writer wins). Max voices applies the next time the host prepares the plug-in. The note-name convention (listed under M6) comes now because the pads show note names. Memory budget, storage format and over-budget policy join with M7; relink and rescan with the library manager (M5b). Tests point the settings at a temporary file.
+- Spec refs: §13.4, ST-11, §14.4.6
+
+## D-0039 — Typeface until Inter is approved
+- Context: §14.2 asks for Inter (OFL) embedded via BinaryData. Adding it means downloading the font files, which needs the team's approval.
+- Decision: Until then the editor uses the platform UI font (Segoe UI on Windows, the system font on macOS) through one place (`theme::font`), so switching to Inter is a one-line change plus the BinaryData entry.
+- Spec refs: §14.2, §16.3
+
+## D-0040 — What the M5 editor leaves to later milestones
+- Decision: Not in M5, with where it goes:
+  - The preset browser, Save and Undo/Redo in the header (ST-06, ST-10) go to M6 (state & workflow).
+  - MIDI learn in the pad and fader menus (GUI-22) goes to M6 (D-0023).
+  - Purge (the P button on a mic VCA, MXR-06) goes to M7 (D-0037).
+  - Load progress in percent (ST-08): M6 states and M7 memory work; the status bar shows "Loading <pad>" until then.
+  - The Import Wizard (GUI-50…60): M5b. Until then the first-run screen (GUI-57) explains the import and opens a library folder.
+  - The master strip has no mute button: the 313 frozen parameters (P-6) have no master mute.
+- Spec refs: §14.3, ST-06, ST-08, ST-10, GUI-22, GUI-57, MXR-06
+
+## D-0041 — Previews
+- Decision: A preview is rendered in the background through a private `DrumEngine` with a one-pad kit, so it sounds exactly like the pad: same blend law, alignment, polarity and interpolation. A test compares it with the pad bit for bit. The result is a clip that `PreviewPlayer` adds to the Main bus at −6 dB (GUI-42). The next preview interrupts the current one. Clips are freed only on the message thread (RT-04). The Browser's "Blend" preview uses the library's default blend; a mic button plays that mic alone. The Align view's A/B renders the take as aligned (A) and as recorded (B), with B scaled to the same RMS (GUI-33). A preview is not part of the mix: it does not reach the master meter.
+- Spec refs: GUI-33, GUI-40..42, PH-14, RT-04
+
+## D-0042 — Velocity × Mic map and curve editor details
+- Decision: Zones are pad state: `zones` ("lo-hi …", empty = the library's ranges, VEL-04), `disabledLayers` (VEL-05), `velMin` / `velMax` (VEL-01). Dragging a boundary changes only the two layers next to it, and every layer keeps at least one velocity step. The last enabled layer cannot be disabled. The map's axis is the velocity after the curve, as the zones are, and the live marker shows that velocity (GUI-15). In Free mode the stacked bars show the mics' level ratios. The blend pad is hidden in Free mode, because it writes shares. Fixed velocity is a toggle that starts at 100; the value is dragged on the curve graph.
+- Spec refs: VEL-01..06, GUI-12..16
+
+## D-0043 — Blend pad geometry and the momentary loudness
+- Decision: Corners sit on a circle, first mic at the top, in mic slot order. A position becomes shares through mean-value coordinates, which are the barycentric ones for a triangle. The puck is drawn at the shares' weighted mean of the corners. For four or more mics many share sets share one point, so the pad is a macro and the faders hold the exact shares (MIX-11). Shift-drag snaps to the nearest edge (MIX-12). Momentary loudness (the §11.1 Should) is measured on Main after the master fader with the BS.1770 K-weighting designed for any sample rate, over 400 ms. It passes EBU Tech 3341 case 1 (1 kHz at −23 dBFS = −23.0 LUFS) at 44.1, 48 and 96 kHz.
+- Spec refs: MIX-11, MIX-12, §11.1
+
+## D-0044 — Align view details
+- Decision: Traces are drawn relative to the chosen reference mic: mic m at time t plays file sample `onset + (c_m + o_m) − (c_ref + o_ref) + t`, where c is the import correction and o the offset in effect. The reference does not move; dragging another mic changes its offset (Shift = a tenth), in steps of 0.01 sample, within ±20 ms (D-0026). Any change in the view, polarity included, switches the pad to Custom and keeps the other offsets (GUI-32). The layer selector offers the loudest layer and each layer; auto-align measures one layer (the analysis of §10.5 is per layer). Correlation is zero-lag over 0–30 ms after the onset at the current offsets (GUI-31). Auto-align runs on a background thread (D-0028). The waveforms are a few thousand samples per mic copied from the sound in RAM; that copy is cheap and needs no file I/O, so it happens on the message thread when the pad, layer or take changes, instead of on an analysis thread (GUI-30).
+- Spec refs: PH-09, PH-12, PH-14, GUI-30..33
+
+## D-0045 — Editor performance and how it is measured
+- Decision: The editor is laid out at a logical size (minimum 1000 × 640) and scaled as a whole for 75–200 % (GUI-01). The logical size is stored per instance and, one second after a resize, as the global default. One `VBlankAttachment` drives every meter and animation (GUI-04). Views do nothing per frame while hidden. A meter repaints only its moving part (bars and LED) with opaque whole-pixel fills, and its ticks and scale sit beside it.
+- Measured on the development machine (Release, software renderer, the slowest JUCE path):
+  - the editor opens in 4–16 ms (target 250 ms);
+  - the Mixer view with all 18 meters moving every frame costs 0.7–0.8 ms per frame. At 60 fps that is just under 5 % of one core (§15.2).
+- The tests check both, with headroom for slower CI machines. Hosts render through Direct2D or Core Graphics; the host checklist measures GUI CPU there.
+- Spec refs: GUI-01, GUI-03, GUI-04, §15.2
+

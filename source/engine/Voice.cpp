@@ -153,8 +153,8 @@ bool Voice::renderEnvelope (float* envelope, int numSamples) noexcept
     return true;
 }
 
-void Voice::render (float* outL, float* outR, int numSamples, const SlotGains& slots, InterpolationQuality quality,
-                    float* envelope, float* gain) noexcept
+void Voice::render (PadSums& out, int numSamples, const SlotGains& slots, InterpolationQuality quality, float* envelope,
+                    float* gain) noexcept
 {
     if (! active)
         return;
@@ -170,22 +170,34 @@ void Voice::render (float* outL, float* outR, int numSamples, const SlotGains& s
 
         const auto constant = micGain[static_cast<size_t> (m)];
         const auto& ramp = *slots.ramp[static_cast<size_t> (s)];
-        const auto settled = ramp.elapsed >= ramp.length;
-        if (settled && juce::exactlyEqual (ramp.target, 0.0))
+        const auto& mute = *slots.mute[static_cast<size_t> (s)];
+        const auto settled = ramp.elapsed >= ramp.length && mute.elapsed >= mute.length;
+        if (settled && (juce::exactlyEqual (ramp.target, 0.0) || juce::exactlyEqual (mute.target, 0.0)))
             continue;
 
         if (settled)
         {
-            const auto value = static_cast<float> (ramp.target);
+            const auto value = static_cast<float> (ramp.target) * static_cast<float> (mute.target);
             for (int i = 0; i < numSamples; ++i)
                 gain[i] = envelope[i] * constant * value;
         }
         else
             for (int i = 0; i < numSamples; ++i)
-                gain[i] = envelope[i] * constant * static_cast<float> (ramp.valueAt (ramp.elapsed + i + 1));
+                gain[i] = envelope[i] * constant * static_cast<float> (ramp.valueAt (ramp.elapsed + i + 1)) *
+                          static_cast<float> (mute.valueAt (mute.elapsed + i + 1));
 
-        renderMic (mic, origin[static_cast<size_t> (m)], count, increment, numSamples, gain, outL, outR, quality,
-                   direct);
+        if (mic.numChannels() > 1)
+        {
+            renderMic (mic, origin[static_cast<size_t> (m)], count, increment, numSamples, gain, out.left, out.right,
+                       quality, direct);
+            out.hasStereo = true;
+        }
+        else
+        {
+            renderMic (mic, origin[static_cast<size_t> (m)], count, increment, numSamples, gain, out.mono, nullptr,
+                       quality, direct);
+            out.hasMono = true;
+        }
     }
 
     count += numSamples;

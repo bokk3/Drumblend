@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/Metering.h"
+
 #include "state/KitManager.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -65,6 +67,17 @@ private:
     juce::ToggleButton tightButton { "Tight timing" };
     juce::TextButton autoAlignButton { "Auto-align" };
     std::array<juce::ToggleButton, 8> polarityButtons; // per kit mic slot (PH-11)
+    // Mixer (M4): output routing, pan, width, mute, solo of the selected pad; meters as text.
+    juce::ComboBox outputBox;
+    juce::Slider panSlider, widthSlider;
+    juce::ToggleButton muteButton { "Mute" }, soloButton { "Solo" };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> panAttachment, widthAttachment;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> muteAttachment, soloAttachment;
+    std::array<engine::MeterBallistics, 16> padMeters;
+    engine::MeterBallistics masterMeter;
+    double lastMeterTime = 0.0;
+    juce::Label meterLabel;
+
     juce::Label settingsLabel;
     juce::Label statusLabel;
     juce::String errorText;

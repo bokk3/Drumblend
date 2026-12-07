@@ -13,6 +13,7 @@ class DrumBlendProcessor final : public juce::AudioProcessor
 {
 public:
     static constexpr int numAuxOutputs = 15; // Main + 15 stereo aux = 16 outputs (SPEC MXR-09)
+    static_assert (numAuxOutputs + 1 == engine::numOutputBuses);
     static constexpr int stateSchemaVersion = 1;
     static constexpr int defaultEditorWidth = 1280;
     static constexpr int defaultEditorHeight = 800;
@@ -52,6 +53,10 @@ public:
     juce::AudioProcessorValueTreeState& getParameterState() noexcept { return parameters; }
     state::KitManager& getKit() noexcept { return kit; }
     engine::DrumEngine& getEngine() noexcept { return engine; }
+
+    // Whether the host has enabled output bus k (0 = Main, k = Aux k+1). Pads routed to an inactive aux play on
+    // Main (MXR-11); the GUI shows a warning.
+    bool isOutputBusActive (int bus) const;
 
     void setLastLibraryFolder (const juce::String& path);
     juce::String getLastLibraryFolder() const;

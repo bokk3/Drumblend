@@ -1,6 +1,6 @@
 # Architecture
 
-How the code is organised today (M0–M2). The target architecture for the engine, mixer and GUI is in `SPEC.md` §7–§15.
+How the code is organised today (M0–M4). The target architecture for the engine, mixer and GUI is in `SPEC.md` §7–§15.
 
 ## Build targets
 
@@ -24,20 +24,24 @@ drumblend-import (console app) ──► drumblend_library
 
 | File | Role |
 |---|---|
-| `PluginProcessor` | Buses (stereo main + 15 stereo aux, disabled by default), owns the snapshot store, `KitManager` and `DrumEngine`. `processBlock` reads the transport, waits for pending loads in offline renders (ST-09) and lets the engine render the main bus. State: `DrumBlendState` → `Parameters` + `Kit` + `Editor` |
+| `PluginProcessor` | Buses (stereo main + 15 stereo aux, disabled by default), owns the snapshot store, `KitManager` and `DrumEngine`. `processBlock` reads the transport, waits for pending loads in offline renders (ST-09) and hands the engine the channels of every bus the host has enabled. State: `DrumBlendState` → `Parameters` + `Kit` + `Editor` |
 | `state/Parameters` | The 313 automatable parameters of SPEC Appendix A. IDs, order and version hint 1 are frozen (P-6). Includes the fader taper (D-0004) |
 | `state/KitManager` | The kit on the non-audio side (below) |
-| `PluginEditor` + `gui/DebugKitView` | M2 debug window: open a library, put sounds on pads, play pads, edit the selected pad. Replaced in M5 |
+| `PluginEditor` + `gui/DebugKitView` | Debug window: open a library, put sounds on pads, play pads, edit the selected pad (incl. output, pan, width, mute, solo), meters as text. Replaced in M5 |
 | `gui/Theme.h` | Design tokens (SPEC §14.2) |
 
-## Playback engine (`source/engine/`, M2–M3)
+## Playback engine (`source/engine/`, M2–M4)
 
 ```
 GUI / host state ──► KitManager ──(loader threads)──► SoundData (RAM, padded float buffers)
                          │
                          └─ builds an immutable KitSnapshot ──► SnapshotStore ──acquire()──► DrumEngine (audio thread)
                                                                      ▲                           │
-                                     collectGarbage() at 4 Hz ───────┘              Voice pool ──┴─► main output
+                                     collectGarbage() at 4 Hz ───────┘                           │
+                                                                                                 ▼
+  per pad:  voices ─► mono sum ── pan law ───────────────┐
+                      stereo sum ─ width ─ balance ──────┴─► meter ─► Aux k (if enabled) or Main
+  Main:     Σ pads ─► master fader ─► meter ─► Main output (mono Main: (L+R)/2)
 ```
 
 | File | Role |
@@ -49,15 +53,19 @@ GUI / host state ──► KitManager ──(loader threads)──► SoundData 
 | `Voice` | One hit group: one read position for all mics (P-1), per-mic start offsets (corrections + alignment, PH-04/10) and constant gains (velocity × trim × polarity × correction), one envelope (attack, hold, decay, release, end fade) and one fade for steal/choke/all-sound-off (ENG-18) |
 | `Blend` | Blend math (§9): Linked normalisation, Free faders, the four laws, Smart gain `g(w)` with the user polarity folded into the covariance, and the Linked drag rule (MIX-05). Real-time safe |
 | `PhaseAnalysis` | Non-real-time, on the audio in RAM: auto-align (§10.5: band-passed cross-correlation or onsets, median over the round robins, polarity, confidence) and the covariance re-measurement for Smart (MIX-07) |
-| `DrumEngine` | Splits each block at MIDI events (ENG-19), maps notes to pads (one layer, or two inside a crossfade zone), handles choke groups, per-pad polyphony and the global voice limit (fading voices use overflow slots), GUI auditions through a lock-free FIFO, and a gain ramp per pad, layer and mic slot: blend law × Smart gain × user polarity × pad level × master (§9.5) |
+| `Mixer` | Pan laws, balance, the mute/solo matrix (MXR-07) |
+| `Metering` | `MeterTap` (audio thread → atomics) and `MeterBallistics` (GUI side: hold, fall, RMS window, correlation, clip latch) |
+| `DrumEngine` | Splits each block at MIDI events (ENG-19), maps notes to pads (one layer, or two inside a crossfade zone), handles choke groups, per-pad polyphony and the global voice limit (fading voices use overflow slots), GUI auditions through a lock-free FIFO. Renders one pad channel at a time into its mono and stereo sums, applies pan, width and balance, meters it and routes it to its aux or to Main; then the master fader and meter on Main (§11, D-0033) |
 
 Key rules:
 
 - **Sample-locked mics.** A voice's read position is `origin[mic] + (count + i) × increment`: computed from an integer sample count, never accumulated, so the result is the same for any block size (T-BLOCK-1). All mics of a voice share increment, interpolator, envelope and fades.
 - **Zero latency.** Alignment is a start offset into the sample data; the sinc kernel reads ahead into the buffer's padding.
 - **Real time.** `process()` never allocates, locks or does I/O (checked by T-RT-1). Voices, scratch buffers and tables are allocated in `prepare()`. Old data is freed on the message thread only.
-- **Gain ramps** (`GainRamp`) are computed from their start value and a sample count (D-0018). Ramps exist per (pad, layer, mic slot) and are only updated while a voice plays that layer; a layer that starts from silence snaps to its target (D-0025). Polarity flips go through the ramp too, so toggling Ø during playback crossfades instead of clicking.
-- **Per-mic gain split.** The voice holds what is fixed per hit (velocity × trim × library polarity × import correction); the ramp holds what the user can move (blend, Smart, user polarity, levels).
+- **Gain ramps** (`GainRamp`) are computed from their start value and a sample count (D-0018): cell ramps per (pad, layer, mic slot), mute/solo ramps per (pad, mic slot), pan/width ramps per pad, one master ramp (D-0033). They only move while their pad plays; a pad or layer that starts from silence snaps to its targets (D-0025), and the master snaps while nothing plays. Polarity flips go through the ramps too, so toggling Ø during playback crossfades instead of clicking.
+- **Per-mic gain split.** The voice holds what is fixed per hit (velocity × trim × library polarity × import correction); the ramps hold what the user can move (blend, Smart, user polarity, pad level, mic VCA, mute/solo).
+- **Multi-out.** A pad routed to an aux the host has not enabled plays on Main (MXR-11). Main gets the master fader; aux outputs do not (MXR-10).
+- **Meters** never lock: the audio thread adds into atomics, the GUI takes and resets them each frame (MXR-14).
 
 ## Library model (`source/library/`)
 
@@ -135,9 +143,10 @@ Design rules:
 | `ImportTests` | T-IMP-0…8 end to end on the demo generator: clean import, mapping, loudness layers, re-sync, consolidation, determinism, every check, incremental re-import, crash recovery |
 | `BlendTests` | Blend laws, Linked normalisation, Smart gain against hand-computed values, Free mode, the MIX-05 drag rule, velocity-layer crossfade gains |
 | `PhaseTests` | M3 render tests: T-NULL-2, T-POL-1, polarity flip during playback, T-ALIGN-1/2 (hand-made fixture libraries with band-limited pulses), T-SMART-1 (demo kit and a partly decorrelated close/overhead/room fixture), MIX-07 covariance, auto-align, Tight timing, layer overrides, blend commands, crossfade, M3 kit state |
+| `MixerTests` | M4: pan laws, balance, mute/solo truth table, pan/width/balance renders (mono and stereo mics), mic VCA, mute/solo renders and their 5 ms fades (T-CLICK-1), T-MULTI-1, master on Main only, mono Main, block-size invariance with aux routing, meters and ballistics, T-RT-1 for the mixer |
 | `EngineTests` | Through the real processor on an imported demo library: T-NULL-1 (bit-exact), T-MIDI-1, T-BLOCK-1 (every block size), T-RR-1, T-CLICK-1 (choke, steal, CC 120), T-RT-1 (no allocations, via `AllocationCounter`), library alignment, velocity maps, round robins, interpolation accuracy, snapshot reclamation, kit state. `[.benchmark]` measures CPU load |
 
-`EngineRig.h` holds the shared demo library and processor rig of the render tests. `JuceTestEnvironment.cpp` gives each test run a JUCE message manager. `TestSupport.h` has a temp-folder helper and Catch2 printing for `juce::String`.
+`EngineRig.h` holds the shared demo library and processor rig of the render tests (pan law 0 dB as T-NULL-1 prescribes; buses can be enabled as a host does). `Fixture.h` writes hand-made one-sound libraries with mono or stereo mics. `JuceTestEnvironment.cpp` gives each test run a JUCE message manager. `TestSupport.h` has a temp-folder helper and Catch2 printing for `juce::String`.
 
 Test names must stay ASCII: ctest passes them to Catch2 as filters, and non-ASCII characters get mangled on Windows.
 

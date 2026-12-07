@@ -178,6 +178,7 @@ const juce::Identifier polarity { "polarity" };       // pad polarity switch (PH
 const juce::Identifier tightTiming { "tightTiming" }; // PH-13, bool
 const juce::Identifier preRollMs { "preRollMs" };
 const juce::Identifier crossfade { "crossfade" }; // VEL-13 width in velocity steps
+const juce::Identifier output { "output" };       // MXR-09 output bus: 0 = Main, k = Aux k+1
 // Pad children: <Mic id flip align/> per sound mic, <Layer index override weights/> per layer.
 const juce::Identifier mic { "Mic" };
 const juce::Identifier id { "id" };

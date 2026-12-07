@@ -98,6 +98,7 @@ Decisions taken where the spec was silent, ambiguous or had to change. Newest at
 - Date: 2026-12-07
 - Context: Pan, pan law, width, mute/solo and aux routing arrive with the mixer (M4).
 - Decision: Until M4, every pad plays on the main output. Mono mics play at unity gain on both channels (pan law 0 dB, centre — as T-NULL-1 assumes), stereo mics as recorded. Aux outputs stay silent. A mono main bus gets the average of left and right.
+- Superseded in M4 by D-0032..D-0035 (the mono-bus rule stays).
 - Spec refs: MXR-01..04, MXR-09..11, T-NULL-1
 
 ## D-0017 — Hold defaults to 0 ms
@@ -168,3 +169,35 @@ Decisions taken where the spec was silent, ambiguous or had to change. Newest at
 ## D-0031 — Blend law default and what moves to M5
 - Decision: A pad's blend law defaults to "library", meaning the library's `defaultBlendLaw` (normally Smart). The blend pad (MIX-11/12), *Paste blend* (MIX-10) and the Align view (PH-14) are GUI and come with M5; their logic (`state::blend` commands, `KitManager::autoAlign`) is done.
 - Spec refs: MIX-09..12, PH-14
+
+## D-0032 — Pan law curves and where the setting lives
+- Context: MXR-02 names the centre levels (0 / −3 / −4.5 / −6 dB) but not the curves.
+- Decision: With `x` = 0 (hard left) … 1 (hard right): −3 dB = cos/sin of `x·π/2` (constant power); −6 dB = `1−x` / `x`; −4.5 dB = the geometric mean of those two; 0 dB = the sine/cosine balance curve (1 on the near side, cos on the far side). Hard left is always exactly (1, 0). The law is a per-machine setting (§13.4), default −3 dB; until the settings file exists (M6) it is an engine setting (`DrumEngine::setPanLaw`) that is not saved. The render tests use 0 dB, as T-NULL-1 prescribes.
+- Spec refs: MXR-02, §13.4, T-NULL-1
+
+## D-0033 — Mixer gain stages
+- Context: §7.2 and §9.5 put mute/solo, mic VCA and pad level into `cellGain`; MXR-08 wants 5 ms for mute/solo while ENG-02 ramps over 10 ms; MXR-10 keeps the master off the aux outputs.
+- Decision: Four ramped stages, all computed from a start value and a sample count (D-0018):
+  1. cell gain per (pad, layer, mic slot), 10 ms: blend law × Smart × user polarity × pad level × mic VCA;
+  2. mute/solo per (pad, mic slot), 5 ms, 0 or 1 (MXR-07);
+  3. per pad channel, 10 ms: pan gains for the mono sum, balance gains and width for the stereo sum;
+  4. master, 10 ms, on Main only.
+
+  A voice renders mono mics into its pad's mono sum and stereo mics into the stereo sum (MXR-01). Width (M/S) acts on the stereo sum, then balance; the panned mono sum is added after that, as in the signal-flow diagram of §7.2. The stages of a silent pad snap to their targets when a voice starts, and the master snaps while nothing plays, so output never depends on earlier blocks. Pan centre, width 100 % and a 0 dB pan law leave the signal bit-exact.
+- Spec refs: §7.2, §9.5, ENG-01/02, MXR-01..05, MXR-07/08, MXR-10
+
+## D-0034 — Mute and solo of unused mic slots
+- Decision: Mic mute and solo of a slot that no loaded sound plays through change nothing (PAR-06: unused slots are inert), so a stray solo on an empty slot cannot silence the kit. Pad solo counts all 16 pads, loaded or not, as on a console.
+- Spec refs: MXR-07, PAR-06
+
+## D-0035 — Output routing and the Main fallback
+- Decision: A pad's output is kit state (`output`: 0 = Main, k = Aux k+1), not automatable (PAR-07). The engine decides the fallback per block from the buffer the host passes: a bus without channels is inactive, and its pads play on Main (MXR-11). The GUI reads the bus's enabled state for the warning. Aux names are fixed ("Aux 2" … "Aux 16"): showing pad names in the host (MXR-12, "where supported") would mean renaming buses at runtime, which neither JUCE nor the target hosts support reliably.
+- Spec refs: MXR-09..12, HOST-L02, HOST-F03
+
+## D-0036 — Metering details
+- Decision: The audio thread adds peak, sum of squares, L·R and sample count per block into atomics with compare-and-swap loops (single writer, single reader, no locks); clip is a flag. The GUI `take()`s them each frame and `MeterBallistics` does the rest: peak hold 1 s, then 20 dB/s; RMS and correlation over the last 300 ms of audio, where a frame without audio counts as silence for its wall-clock time so the meter falls; correlation 0 while silent; clip latched until clicked. Pad meters are post-fader and post-pan; the master meter is Main after the master fader.
+- Spec refs: MXR-13, MXR-14
+
+## D-0037 — Moved out of M4
+- Purge (MXR-06) unloads sample memory and comes with memory management (M7, where §19 lists it). Exclusive solo on Alt-click (MXR-08), the meter drawing and the routing warning icon are GUI (M5); the M4 debug window shows meters and the fallback as text. Momentary LUFS on the master is a Should and comes with the M5 mixer view if time allows. Saving the pan law comes with the settings file (M6).
+- Spec refs: MXR-06, MXR-08, §11.1, §13.4

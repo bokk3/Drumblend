@@ -150,7 +150,8 @@ void renderMic (const MicAudio& mic, double origin, juce::int64 firstIndex, doub
             const auto l = sampleAt (left, index, length);
             const auto r = stereo ? sampleAt (right, index, length) : l;
             outL[i] += l * gain[i];
-            outR[i] += r * gain[i];
+            if (stereo)
+                outR[i] += r * gain[i];
         }
         return;
     }
@@ -168,7 +169,8 @@ void renderMic (const MicAudio& mic, double origin, juce::int64 firstIndex, doub
                                              sampleAt (right, i0 + 1, length), sampleAt (right, i0 + 2, length), t)
                                   : l;
             outL[i] += l * gain[i];
-            outR[i] += r * gain[i];
+            if (stereo)
+                outR[i] += r * gain[i];
         }
         return;
     }
@@ -200,7 +202,8 @@ void renderMic (const MicAudio& mic, double origin, juce::int64 firstIndex, doub
             const auto l = dot (kernel.data(), left + first, taps);
             const auto r = stereo ? dot (kernel.data(), right + first, taps) : l;
             outL[i] += l * gain[i];
-            outR[i] += r * gain[i];
+            if (stereo)
+                outR[i] += r * gain[i];
             return;
         }
 
@@ -212,7 +215,8 @@ void renderMic (const MicAudio& mic, double origin, juce::int64 firstIndex, doub
                 r += kernel[static_cast<size_t> (k)] * sampleAt (right, first + k, length);
         }
         outL[i] += l * gain[i];
-        outR[i] += (stereo ? r : l) * gain[i];
+        if (stereo)
+            outR[i] += r * gain[i];
     };
 
     if (juce::exactlyEqual (increment, 1.0))
@@ -255,7 +259,8 @@ void renderMic (const MicAudio& mic, double origin, juce::int64 firstIndex, doub
                 r = ra + mix * (dot (b, right + first, taps) - ra);
             }
             outL[i] += l * gain[i];
-            outR[i] += r * gain[i];
+            if (stereo)
+                outR[i] += r * gain[i];
             continue;
         }
 

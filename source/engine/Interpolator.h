@@ -39,7 +39,8 @@ private:
 
 int tapsFor (InterpolationQuality quality) noexcept; // 4 for Hermite
 
-// Adds gain[i] * mic(pos_i) to out (per channel; mono mics go to both outputs), for i in [0, numSamples), where
+// Adds gain[i] * mic(pos_i) to out (stereo mics: per channel; mono mics: outL only, outR unused), for i in
+// [0, numSamples), where
 // pos_i = origin + (firstIndex + i) * increment in source samples. Computing positions from an integer index keeps
 // the result identical for any block size (T-BLOCK-1). Uses a plain copy when every position is an integer.
 void renderMic (const MicAudio& mic, double origin, juce::int64 firstIndex, double increment, int numSamples,

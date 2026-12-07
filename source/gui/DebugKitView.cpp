@@ -123,6 +123,25 @@ DebugKitView::DebugKitView (DrumBlendProcessor& p)
     addAndMakeVisible (tightButton);
     addAndMakeVisible (autoAlignButton);
 
+    outputBox.addItem ("Out: Main", 1);
+    for (int bus = 1; bus < engine::numOutputBuses; ++bus)
+        outputBox.addItem ("Out: Aux " + juce::String (bus + 1), bus + 1);
+    outputBox.onChange = [this]
+    { kit.setPadProperty (selectedPad, state::kitIds::output, outputBox.getSelectedId() - 1); };
+    for (auto* slider : { &panSlider, &widthSlider })
+    {
+        slider->setSliderStyle (juce::Slider::LinearHorizontal);
+        slider->setTextBoxStyle (juce::Slider::TextBoxRight, false, 48, 18);
+        addAndMakeVisible (*slider);
+    }
+    panSlider.setTooltip ("Pan");
+    widthSlider.setTooltip ("Width (stereo mics only)");
+    addAndMakeVisible (outputBox);
+    addAndMakeVisible (muteButton);
+    addAndMakeVisible (soloButton);
+    addAndMakeVisible (meterLabel);
+    styleLabel (meterLabel, 12.0f);
+
     for (int slot = 0; slot < 8; ++slot)
     {
         auto& button = polarityButtons[static_cast<size_t> (slot)];
@@ -216,6 +235,17 @@ void DebugKitView::selectPad (int pad)
                          juce::dontSendNotification);
         s.slider.setEnabled (slotNames[m].isNotEmpty());
     }
+
+    panAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+        state, params::padId (pad, params::pad::pan), panSlider);
+    widthAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+        state, params::padId (pad, params::pad::width), widthSlider);
+    muteAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+        state, params::padId (pad, params::pad::mute), muteButton);
+    soloAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+        state, params::padId (pad, params::pad::solo), soloButton);
+    outputBox.setSelectedId (static_cast<int> (kit.getPadProperty (pad, state::kitIds::output)) + 1,
+                             juce::dontSendNotification);
 
     chokeBox.setSelectedId (static_cast<int> (kit.getPadProperty (pad, state::kitIds::chokeGroup)) + 1,
                             juce::dontSendNotification);
@@ -329,7 +359,31 @@ void DebugKitView::timerCallback()
         }
     }
 
-    juce::String status = "Voices: " + juce::String (processor.getEngine().getActiveVoiceCount());
+    // Meters (MXR-13/14): every tap is taken each frame; the selected pad and the master are shown.
+    auto& drumEngine = processor.getEngine();
+    const auto now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    const auto elapsed = lastMeterTime > 0.0 ? now - lastMeterTime : 0.0;
+    lastMeterTime = now;
+    for (int pad = 0; pad < 16; ++pad)
+        padMeters[static_cast<size_t> (pad)].update (drumEngine.getPadMeter (pad).take(), elapsed,
+                                                     drumEngine.getSampleRate());
+    masterMeter.update (drumEngine.getMasterMeter().take(), elapsed, drumEngine.getSampleRate());
+
+    auto db = [] (float value)
+    { return value <= engine::MeterBallistics::floorDb ? juce::String ("-inf") : juce::String (value, 1); };
+    const auto& padMeter = padMeters[static_cast<size_t> (selectedPad)];
+    juce::String meters;
+    meters << "Pad " << (selectedPad + 1) << " peak " << db (padMeter.getPeakDb (0)) << " / "
+           << db (padMeter.getPeakDb (1)) << " dB, rms " << db (padMeter.getRmsDb (0)) << " / "
+           << db (padMeter.getRmsDb (1)) << (padMeter.isClipped() ? "  CLIP" : "") << "    Master peak "
+           << db (masterMeter.getPeakDb (0)) << " / " << db (masterMeter.getPeakDb (1)) << " dB, corr "
+           << juce::String (masterMeter.getCorrelation(), 2) << (masterMeter.isClipped() ? "  CLIP" : "");
+    const auto bus = static_cast<int> (kit.getPadProperty (selectedPad, state::kitIds::output));
+    if (bus > 0 && ! processor.isOutputBusActive (bus))
+        meters << "    Aux " << (bus + 1) << " not active in host -> playing on Main";
+    meterLabel.setText (meters, juce::dontSendNotification);
+
+    juce::String status = "Voices: " + juce::String (drumEngine.getActiveVoiceCount());
     if (kit.isLoading())
         status << "   loading...";
     if (errorText.isNotEmpty())
@@ -437,7 +491,7 @@ void DebugKitView::resized()
     clearButton.setBounds (buttons.removeFromLeft (90));
     area.removeFromBottom (8);
 
-    auto settings = area.removeFromBottom (std::min (390, area.getHeight() / 2));
+    auto settings = area.removeFromBottom (std::min (440, area.getHeight() * 3 / 5));
     soundList.setBounds (area);
 
     auto knobs = settings.removeFromTop (110);
@@ -459,6 +513,13 @@ void DebugKitView::resized()
     for (juce::Component* c : std::initializer_list<juce::Component*> { &blendModeBox, &blendLawBox, &crossfadeBox,
                                                                         &tightButton, &autoAlignButton })
         c->setBounds (blendRow.removeFromLeft (cellWidth).reduced (2, 0));
+
+    auto mixRow = settings.removeFromTop (30).reduced (0, 3);
+    const auto mixWidth = mixRow.getWidth() / 5;
+    for (juce::Component* c :
+         std::initializer_list<juce::Component*> { &outputBox, &panSlider, &widthSlider, &muteButton, &soloButton })
+        c->setBounds (mixRow.removeFromLeft (mixWidth).reduced (2, 0));
+    meterLabel.setBounds (settings.removeFromTop (20));
 
     settingsLabel.setBounds (settings.removeFromTop (20));
     const auto micWidth = settings.getWidth() / static_cast<int> (micSliders.size());

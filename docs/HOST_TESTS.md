@@ -26,6 +26,19 @@ Manual host test log (SPEC §17.3). One row per run. Result: ✅ pass · ⚠️ 
 6. Change the buffer size and sample rate during playback; bounce/export right after opening the project (no missing hits, ST-09).
 7. Save, close, reopen: the pads reload their sounds and settings.
 
+## M4 mixer & multi-out test
+
+Part of the M4 Definition of Done (§19): multi-out verified by hand in Logic and FL Studio.
+
+1. **Logic**: insert DrumBlend as *Multi Output (16x Stereo)*. In the debug window route pad 1 to Aux 3, then add the aux channel strips in Logic's mixer (the + on the instrument's channel strip). Pad 1 plays only on the Aux 3 strip; the other pads stay on the main strip.
+2. **Logic**: the same with the plain *Stereo* variant: pad 1 plays on the main output, and the debug window says "Aux 3 not active in host -> playing on Main".
+3. **FL Studio**: wrapper → *Processing* → enable the outputs and send output 3 to its own mixer insert. Pad 1 on Aux 3 plays only there. Disable that output again: pad 1 falls back to Main.
+4. Pan a pad hard left and right, and set width 0 % / 200 % on a pad with a stereo mic (e.g. overheads): no clicks while moving; 0 % sounds mono.
+5. Mute and solo pads, and automate a mic VCA (`Mic n Level`): changes are smooth and read back exactly from automation.
+6. Master level at −∞: Main is silent, pads on aux outputs keep playing.
+7. Meters (text line in the debug window): pad and master peaks follow the playing; CLIP appears above 0 dBFS and stays latched.
+8. Save, close, reopen: pad outputs are restored.
+
 ## M3 blend & phase smoke test
 
 1. Law *Smart* (or *Library law*): sweep a pad from 100 % condenser to 50/50 ribbon + dynamic to 100 % ribbon while a loop plays. The loudness stays put (within about 1 dB); *Linear* dips and *Equal power* bulges on very different mics.

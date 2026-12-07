@@ -2,6 +2,7 @@
 
 #include "state/Parameters.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace drumblend::engine
@@ -9,6 +10,7 @@ namespace drumblend::engine
 namespace
 {
 constexpr double gainRampSeconds = 0.010; // ENG-02
+constexpr double muteRampSeconds = 0.005; // MXR-08
 constexpr float allSoundOffMs = 5.0f;     // ENG-21
 
 float dbToGain (float db) noexcept
@@ -19,6 +21,35 @@ float dbToGain (float db) noexcept
 bool isInteger (double value) noexcept
 {
     return juce::exactlyEqual (value, std::floor (value));
+}
+
+bool isOn (std::atomic<float>* p) noexcept
+{
+    return p != nullptr && p->load (std::memory_order_relaxed) >= 0.5f;
+}
+
+bool settled (const GainRamp& ramp) noexcept
+{
+    return ramp.elapsed >= ramp.length;
+}
+
+// Ramp value for output sample i of the current block (the same convention as the voice gains).
+float rampValue (const GainRamp& ramp, int i) noexcept
+{
+    return static_cast<float> (ramp.valueAt (ramp.elapsed + i + 1));
+}
+
+void advance (GainRamp& ramp, int numSamples) noexcept
+{
+    ramp.elapsed = std::min (ramp.elapsed + numSamples, ramp.length);
+}
+
+void setRamp (GainRamp& ramp, float target, juce::int64 length, bool snap) noexcept
+{
+    if (snap)
+        ramp.snap (target);
+    else
+        ramp.setTarget (target, length);
 }
 } // namespace
 
@@ -36,14 +67,20 @@ void DrumEngine::prepare (double newSampleRate, int maximumBlockSize, int maxVoi
     voiceLimit = std::clamp (maxVoices, 1, 512);
 
     voices.assign (static_cast<size_t> (voiceLimit + overflowVoices), Voice {});
-    envelopeScratch.assign (static_cast<size_t> (maxBlock), 0.0f);
-    gainScratch.assign (static_cast<size_t> (maxBlock), 0.0f);
+    for (auto* scratch : { &envelopeScratch, &gainScratch, &padMono, &padLeft, &padRight, &mainLeft, &mainRight })
+        scratch->assign (static_cast<size_t> (maxBlock), 0.0f);
 
     snapshot = store.acquire();
     rampSamples = static_cast<juce::int64> (gainRampSeconds * sampleRate);
+    muteRampSamples = static_cast<juce::int64> (muteRampSeconds * sampleRate);
+    const auto muteSolo = readMuteSolo();
     for (int p = 0; p < numPads; ++p)
+    {
         for (int l = 0; l < maxLayers; ++l)
             snapGains (p, l); // ramps start at the target (ENG-02)
+        setPadTargets (p, muteSolo, true);
+    }
+    masterGain.snap (masterTarget());
 
     roundRobinSeed = snapshot->seed;
     resetRoundRobins (roundRobinSeed);
@@ -57,6 +94,59 @@ bool DrumEngine::layerIsSounding (int pad, int layer) const noexcept
         if (voice.isActive() && voice.getPad() == pad && voice.getLayer() == layer)
             return true;
     return false;
+}
+
+bool DrumEngine::padIsSounding (int pad) const noexcept
+{
+    for (const auto& voice : voices)
+        if (voice.isActive() && voice.getPad() == pad)
+            return true;
+    return false;
+}
+
+MuteSolo DrumEngine::readMuteSolo() const noexcept
+{
+    MuteSolo state;
+    for (int p = 0; p < numPads; ++p)
+    {
+        const auto& refs = parameters.pads[static_cast<size_t> (p)];
+        state.padMute |= static_cast<std::uint16_t> (isOn (refs.mute) ? 1u << p : 0u);
+        state.padSolo |= static_cast<std::uint16_t> (isOn (refs.solo) ? 1u << p : 0u);
+    }
+    // Slots no loaded sound uses are inert (PAR-06): their mute or solo changes nothing.
+    const auto used = snapshot != nullptr ? snapshot->usedMicSlots : 0u;
+    for (int m = 0; m < numMicSlots; ++m)
+    {
+        if ((used & (1u << m)) == 0)
+            continue;
+        const auto& refs = parameters.mics[static_cast<size_t> (m)];
+        state.micMute |= static_cast<std::uint8_t> (isOn (refs.mute) ? 1u << m : 0u);
+        state.micSolo |= static_cast<std::uint8_t> (isOn (refs.solo) ? 1u << m : 0u);
+    }
+    return state;
+}
+
+void DrumEngine::setPadTargets (int pad, const MuteSolo& muteSolo, bool snap) noexcept
+{
+    auto& mutes = muteGain[static_cast<size_t> (pad)];
+    for (int m = 0; m < numMicSlots; ++m)
+        setRamp (mutes[static_cast<size_t> (m)], isAudible (muteSolo, pad, m) ? 1.0f : 0.0f, muteRampSamples, snap);
+
+    const auto& refs = parameters.pads[static_cast<size_t> (pad)];
+    const auto pan = std::clamp (parameterValue (refs.pan, 0.0f) / 100.0f, -1.0f, 1.0f);
+    const auto mono = panGains (pan, panLaw.load (std::memory_order_relaxed));
+    const auto stereo = balanceGains (pan);
+    auto& c = channelRamps[static_cast<size_t> (pad)];
+    setRamp (c.panLeft, mono.left, rampSamples, snap);
+    setRamp (c.panRight, mono.right, rampSamples, snap);
+    setRamp (c.balanceLeft, stereo.left, rampSamples, snap);
+    setRamp (c.balanceRight, stereo.right, rampSamples, snap);
+    setRamp (c.width, std::clamp (parameterValue (refs.width, 100.0f), 0.0f, 200.0f) / 100.0f, rampSamples, snap);
+}
+
+float DrumEngine::masterTarget() const noexcept
+{
+    return dbToGain (parameterValue (parameters.masterLevel, 0.0f));
 }
 
 void DrumEngine::snapGains (int pad, int layer) noexcept
@@ -132,26 +222,28 @@ void DrumEngine::computeTargets (int pad, int layer, std::array<float, 8>& targe
         config.covariance.valid ? &config.covariance : &sound->layers[static_cast<size_t> (layer)].covariance;
 
     const auto blend = computeBlend (input);
-    const auto level =
-        dbToGain (parameterValue (refs.level, 0.0f)) * dbToGain (parameterValue (parameters.masterLevel, 0.0f));
+    const auto level = dbToGain (parameterValue (refs.level, 0.0f));
     for (int m = 0; m < input.numMics; ++m)
         if (const auto s = config.micSlot[static_cast<size_t> (m)]; s >= 0)
+        {
+            const auto vca = dbToGain (parameterValue (parameters.mics[static_cast<size_t> (s)].level, 0.0f));
             targets[static_cast<size_t> (s)] =
-                blend.amplitude[static_cast<size_t> (m)] * config.polarity[static_cast<size_t> (m)] * level;
+                blend.amplitude[static_cast<size_t> (m)] * config.polarity[static_cast<size_t> (m)] * level * vca;
+        }
 }
 
-void DrumEngine::process (juce::AudioBuffer<float>& output, const juce::MidiBuffer& midi, bool transportPlaying,
-                          bool offline) noexcept
+void DrumEngine::process (const OutputBuses& outputs, int numSamples, const juce::MidiBuffer& midi,
+                          bool transportPlaying, bool offline) noexcept
 {
-    const auto numSamples = output.getNumSamples();
-    if (output.getNumChannels() == 0 || voices.empty())
+    for (const auto& bus : outputs)
+        if (bus.left != nullptr)
+        {
+            juce::FloatVectorOperations::clear (bus.left, numSamples);
+            if (bus.right != bus.left)
+                juce::FloatVectorOperations::clear (bus.right, numSamples);
+        }
+    if (outputs[0].left == nullptr || voices.empty() || numSamples <= 0)
         return;
-
-    float* outL = output.getWritePointer (0);
-    float* outR = output.getNumChannels() > 1 ? output.getWritePointer (1) : outL;
-    juce::FloatVectorOperations::clear (outL, numSamples);
-    if (outR != outL)
-        juce::FloatVectorOperations::clear (outR, numSamples);
 
     snapshot = store.acquire();
 
@@ -187,16 +279,13 @@ void DrumEngine::process (juce::AudioBuffer<float>& output, const juce::MidiBuff
         const auto eventPosition = std::clamp (metadata.samplePosition, 0, numSamples);
         if (eventPosition > position)
         {
-            renderRange (outL + position, outR + position, eventPosition - position, quality);
+            renderRange (outputs, position, eventPosition - position, quality);
             position = eventPosition;
         }
         handle (metadata.getMessage());
     }
     if (position < numSamples)
-        renderRange (outL + position, outR + position, numSamples - position, quality);
-
-    if (outR == outL) // mono output: the sum was rendered twice into one channel
-        juce::FloatVectorOperations::multiply (outL, 0.5f, numSamples);
+        renderRange (outputs, position, numSamples - position, quality);
 
     int active = 0;
     for (const auto& voice : voices)
@@ -204,7 +293,8 @@ void DrumEngine::process (juce::AudioBuffer<float>& output, const juce::MidiBuff
     activeVoiceCount.store (active, std::memory_order_relaxed);
 }
 
-void DrumEngine::renderRange (float* outL, float* outR, int numSamples, InterpolationQuality quality) noexcept
+void DrumEngine::renderRange (const OutputBuses& outputs, int offset, int numSamples,
+                              InterpolationQuality quality) noexcept
 {
     // Blocks larger than prepared are rendered in chunks (RT-06).
     while (numSamples > 0)
@@ -213,12 +303,32 @@ void DrumEngine::renderRange (float* outL, float* outR, int numSamples, Interpol
 
         // Layers with a playing voice, per pad (bit l = layer l).
         std::array<std::uint32_t, numPads> live {};
+        bool anyLive = false;
         for (const auto& voice : voices)
             if (voice.isActive())
+            {
                 live[static_cast<size_t> (voice.getPad())] |= 1u << voice.getLayer();
+                anyLive = true;
+            }
 
+        // While nothing plays, the master snaps (like every other gain of a silent channel).
+        if (anyLive)
+            masterGain.setTarget (masterTarget(), rampSamples);
+        else
+        {
+            masterGain.snap (masterTarget());
+            offset += n;
+            numSamples -= n;
+            continue;
+        }
+
+        const auto muteSolo = readMuteSolo();
         std::array<float, 8> targets {};
         for (int p = 0; p < numPads; ++p)
+        {
+            if (live[static_cast<size_t> (p)] == 0)
+                continue;
+            setPadTargets (p, muteSolo, false);
             for (int l = 0; l < maxLayers; ++l)
                 if ((live[static_cast<size_t> (p)] & (1u << l)) != 0)
                 {
@@ -227,27 +337,157 @@ void DrumEngine::renderRange (float* outL, float* outR, int numSamples, Interpol
                     for (size_t s = 0; s < ramps.size(); ++s)
                         ramps[s].setTarget (targets[s], rampSamples);
                 }
+        }
 
-        for (auto& voice : voices)
-            if (voice.isActive())
+        juce::FloatVectorOperations::clear (mainLeft.data(), n);
+        juce::FloatVectorOperations::clear (mainRight.data(), n);
+
+        // One pad channel at a time: its voices into the mono/stereo sums, then pan, width and routing.
+        for (int p = 0; p < numPads; ++p)
+        {
+            if (live[static_cast<size_t> (p)] == 0)
+                continue;
+
+            juce::FloatVectorOperations::clear (padMono.data(), n);
+            juce::FloatVectorOperations::clear (padLeft.data(), n);
+            juce::FloatVectorOperations::clear (padRight.data(), n);
+            PadSums sums { padMono.data(), padLeft.data(), padRight.data() };
+
+            SlotGains gains;
+            for (size_t s = 0; s < gains.mute.size(); ++s)
+                gains.mute[s] = &muteGain[static_cast<size_t> (p)][s];
+            for (auto& voice : voices)
+                if (voice.isActive() && voice.getPad() == p)
+                {
+                    const auto& ramps = blendGain[static_cast<size_t> (p)][static_cast<size_t> (voice.getLayer())];
+                    for (size_t s = 0; s < ramps.size(); ++s)
+                        gains.ramp[s] = &ramps[s];
+                    voice.render (sums, n, gains, quality, envelopeScratch.data(), gainScratch.data());
+                }
+
+            mixChannel (p, sums, n);
+            padMeters[static_cast<size_t> (p)].add (padLeft.data(), padRight.data(), n);
+
+            // MXR-10/11: an aux bus the host has not enabled falls back to Main.
+            const auto bus = snapshot->pads[static_cast<size_t> (p)].output;
+            if (bus > 0 && bus < numOutputBuses && outputs[static_cast<size_t> (bus)].left != nullptr)
             {
-                SlotGains gains;
-                const auto& ramps =
-                    blendGain[static_cast<size_t> (voice.getPad())][static_cast<size_t> (voice.getLayer())];
-                for (size_t s = 0; s < ramps.size(); ++s)
-                    gains.ramp[s] = &ramps[s];
-                voice.render (outL, outR, n, gains, quality, envelopeScratch.data(), gainScratch.data());
+                const auto& out = outputs[static_cast<size_t> (bus)];
+                if (out.right == out.left)
+                    for (int i = 0; i < n; ++i)
+                        out.left[offset + i] +=
+                            0.5f * (padLeft[static_cast<size_t> (i)] + padRight[static_cast<size_t> (i)]);
+                else
+                {
+                    juce::FloatVectorOperations::add (out.left + offset, padLeft.data(), n);
+                    juce::FloatVectorOperations::add (out.right + offset, padRight.data(), n);
+                }
             }
+            else
+            {
+                juce::FloatVectorOperations::add (mainLeft.data(), padLeft.data(), n);
+                juce::FloatVectorOperations::add (mainRight.data(), padRight.data(), n);
+            }
+        }
 
         for (int p = 0; p < numPads; ++p)
+        {
+            if (live[static_cast<size_t> (p)] == 0)
+                continue;
             for (int l = 0; l < maxLayers; ++l)
                 if ((live[static_cast<size_t> (p)] & (1u << l)) != 0)
                     for (auto& ramp : blendGain[static_cast<size_t> (p)][static_cast<size_t> (l)])
-                        ramp.elapsed = std::min (ramp.elapsed + n, ramp.length);
+                        advance (ramp, n);
+            for (auto& ramp : muteGain[static_cast<size_t> (p)])
+                advance (ramp, n);
+            auto& c = channelRamps[static_cast<size_t> (p)];
+            for (auto* ramp : { &c.panLeft, &c.panRight, &c.balanceLeft, &c.balanceRight, &c.width })
+                advance (*ramp, n);
+        }
 
-        outL += n;
-        outR += n;
+        // Master fader on Main only (MXR-10). A mono Main gets the average of left and right.
+        if (! settled (masterGain) || ! juce::exactlyEqual (masterGain.target, 1.0))
+            for (int i = 0; i < n; ++i)
+            {
+                const auto g = rampValue (masterGain, i);
+                mainLeft[static_cast<size_t> (i)] *= g;
+                mainRight[static_cast<size_t> (i)] *= g;
+            }
+        advance (masterGain, n);
+        masterMeter.add (mainLeft.data(), mainRight.data(), n);
+
+        const auto& main = outputs[0];
+        if (main.right == main.left)
+            for (int i = 0; i < n; ++i)
+                main.left[offset + i] = 0.5f * (mainLeft[static_cast<size_t> (i)] + mainRight[static_cast<size_t> (i)]);
+        else
+        {
+            juce::FloatVectorOperations::copy (main.left + offset, mainLeft.data(), n);
+            juce::FloatVectorOperations::copy (main.right + offset, mainRight.data(), n);
+        }
+
+        offset += n;
         numSamples -= n;
+    }
+}
+
+void DrumEngine::mixChannel (int pad, PadSums& sums, int numSamples) noexcept
+{
+    const auto& c = channelRamps[static_cast<size_t> (pad)];
+    float* left = sums.left;
+    float* right = sums.right;
+
+    if (sums.hasStereo)
+    {
+        // Width (MXR-04): M/S on the stereo mics; 100 % leaves them untouched (bit-exact).
+        if (! settled (c.width) || ! juce::exactlyEqual (c.width.target, 1.0))
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const auto mid = 0.5f * (left[i] + right[i]);
+                const auto side = 0.5f * (left[i] - right[i]) * rampValue (c.width, i);
+                left[i] = mid + side;
+                right[i] = mid - side;
+            }
+
+        // Balance (MXR-03).
+        const bool unity = settled (c.balanceLeft) && settled (c.balanceRight) &&
+                           juce::exactlyEqual (c.balanceLeft.target, 1.0) &&
+                           juce::exactlyEqual (c.balanceRight.target, 1.0);
+        if (! unity)
+            for (int i = 0; i < numSamples; ++i)
+            {
+                left[i] *= rampValue (c.balanceLeft, i);
+                right[i] *= rampValue (c.balanceRight, i);
+            }
+    }
+
+    // Pan law on the mono mics (MXR-02), added to the stereo result.
+    if (sums.hasMono)
+    {
+        const float* mono = sums.mono;
+        if (settled (c.panLeft) && settled (c.panRight))
+        {
+            const auto l = static_cast<float> (c.panLeft.target);
+            const auto r = static_cast<float> (c.panRight.target);
+            if (sums.hasStereo)
+                for (int i = 0; i < numSamples; ++i)
+                {
+                    left[i] += mono[i] * l;
+                    right[i] += mono[i] * r;
+                }
+            else
+                for (int i = 0; i < numSamples; ++i)
+                {
+                    left[i] = mono[i] * l;
+                    right[i] = mono[i] * r;
+                }
+        }
+        else
+            for (int i = 0; i < numSamples; ++i)
+            {
+                left[i] += mono[i] * rampValue (c.panLeft, i);
+                right[i] += mono[i] * rampValue (c.panRight, i);
+            }
     }
 }
 
@@ -404,9 +644,14 @@ void DrumEngine::startVoice (int pad, int note, int layerIndex, float velocityGa
     const auto take = rrState.next (static_cast<int> (layer.rr.size()), config.roundRobin);
     const auto& hit = layer.rr[static_cast<size_t> (take)];
 
-    // A layer that starts sounding from silence starts at its target gains, not with a fade-in (ENG-02).
+    // A layer (or a whole pad channel) that starts sounding from silence starts at its target gains, not with a
+    // fade-in (ENG-02).
     if (! layerIsSounding (pad, layerIndex))
         snapGains (pad, layerIndex);
+    if (! padIsSounding (pad))
+        setPadTargets (pad, readMuteSolo(), true);
+    if (std::none_of (voices.begin(), voices.end(), [] (const Voice& v) { return v.isActive(); }))
+        masterGain.snap (masterTarget());
 
     auto* voice = allocateVoice();
     if (voice == nullptr)

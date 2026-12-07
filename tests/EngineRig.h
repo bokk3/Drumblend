@@ -87,9 +87,22 @@ struct Rig
 {
     explicit Rig (double rate = 48000.0, int block = 512)
         : sampleRate (rate)
+        , blockSize (block)
     {
+        // The render tests' conditions (SPEC 18.2, T-NULL-1): pan law 0 dB, so a centred mono mic plays at unity.
+        processor.getEngine().setPanLaw (engine::PanLaw::zeroDb);
         processor.setRateAndBufferSizeDetails (rate, block);
         processor.prepareToPlay (rate, block);
+    }
+
+    // Enables or disables an output bus as a host would (0 = Main, k = Aux k+1), then prepares again.
+    void enableBus (int bus, bool enabled)
+    {
+        auto layout = processor.getBusesLayout();
+        layout.outputBuses.getReference (bus) =
+            enabled ? juce::AudioChannelSet::stereo() : juce::AudioChannelSet::disabled();
+        REQUIRE (processor.setBusesLayout (layout));
+        processor.prepareToPlay (sampleRate, blockSize);
     }
 
     void put (int pad, const juce::String& soundId) { put (pad, demoLibrary().root, soundId); }
@@ -137,23 +150,36 @@ struct Rig
             set (params::padMicId (pad, slotOf (pad, mic)), value);
     }
 
+    // Main bus (first two channels).
     juce::AudioBuffer<float> render (
         int total, const std::vector<Event>& events,
-        const std::function<int (int)>& blockSize = [] (int) { return 512; })
+        const std::function<int (int)>& blockSizes = [] (int) { return 512; })
     {
+        const auto all = renderAll (total, events, blockSizes);
         juce::AudioBuffer<float> out (2, total);
+        for (int ch = 0; ch < 2; ++ch)
+            out.copyFrom (ch, 0, all, std::min (ch, all.getNumChannels() - 1), 0, total);
+        return out;
+    }
+
+    // Every channel of every enabled bus, in the host buffer's order.
+    juce::AudioBuffer<float> renderAll (
+        int total, const std::vector<Event>& events,
+        const std::function<int (int)>& blockSizes = [] (int) { return 512; })
+    {
+        juce::AudioBuffer<float> out (processor.getTotalNumOutputChannels(), total);
         out.clear();
         int position = 0;
         for (int b = 0; position < total; ++b)
         {
-            const auto n = std::min (std::max (1, blockSize (b)), total - position);
+            const auto n = std::min (std::max (1, blockSizes (b)), total - position);
             juce::AudioBuffer<float> block (processor.getTotalNumOutputChannels(), n);
             juce::MidiBuffer midi;
             for (const auto& e : events)
                 if (e.time >= position && e.time < position + n)
                     midi.addEvent (e.message, e.time - position);
             processor.processBlock (block, midi);
-            for (int ch = 0; ch < 2; ++ch)
+            for (int ch = 0; ch < out.getNumChannels(); ++ch)
                 out.copyFrom (ch, position, block, ch, 0, n);
             position += n;
         }
@@ -161,6 +187,7 @@ struct Rig
     }
 
     double sampleRate;
+    int blockSize;
     DrumBlendProcessor processor;
 };
 

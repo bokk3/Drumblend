@@ -383,7 +383,8 @@ TEST_CASE ("Sinc interpolation is accurate at any speed (ENG-09)", "[engine][int
                                    ? -45.0
                                    : (quality == InterpolationQuality::standard ? -60.0 : -70.0);
             CHECK (db < limit);
-            CHECK (left == right); // mono source on both sides
+            CHECK (std::all_of (right.begin(), right.end(), [] (float x) { return juce::exactlyEqual (x, 0.0f); }));
+            // A mono mic writes its one channel only (the pad's mono sum, MXR-01).
         }
 }
 

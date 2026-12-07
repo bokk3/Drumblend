@@ -48,6 +48,7 @@ struct PadConfig
     float releaseMs = 200.0f;
     // Sound mic index -> kit mic slot (LIB-14); -1 = no slot.
     std::array<int, maxMicsPerSound> micSlot { -1, -1, -1, -1, -1, -1, -1, -1 };
+    int output = 0; // output bus (MXR-09): 0 = Main, k = Aux k+1
 };
 
 class KitSnapshot : public juce::ReferenceCountedObject
@@ -59,6 +60,7 @@ public:
     std::uint32_t seed = 1;    // round-robin seed (VEL-10)
     std::uint64_t version = 0; // increases with every published snapshot
     bool resetRoundRobinOnPlay = true;
+    std::uint32_t usedMicSlots = 0; // bit s set = a loaded sound plays through kit mic slot s
 
     // Bit i set = pad i listens to this note.
     std::array<std::uint16_t, 128> padsForNote {};

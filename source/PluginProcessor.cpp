@@ -28,6 +28,10 @@ engine::EngineParameterRefs bindParameters (juce::AudioProcessorValueTreeState& 
     {
         auto& pad = refs.pads[static_cast<size_t> (p)];
         pad.level = state.getRawParameterValue (params::padId (p, params::pad::level));
+        pad.pan = state.getRawParameterValue (params::padId (p, params::pad::pan));
+        pad.width = state.getRawParameterValue (params::padId (p, params::pad::width));
+        pad.mute = state.getRawParameterValue (params::padId (p, params::pad::mute));
+        pad.solo = state.getRawParameterValue (params::padId (p, params::pad::solo));
         pad.tune = state.getRawParameterValue (params::padId (p, params::pad::tune));
         pad.fine = state.getRawParameterValue (params::padId (p, params::pad::fine));
         pad.start = state.getRawParameterValue (params::padId (p, params::pad::start));
@@ -35,6 +39,13 @@ engine::EngineParameterRefs bindParameters (juce::AudioProcessorValueTreeState& 
         pad.decay = state.getRawParameterValue (params::padId (p, params::pad::decay));
         for (int m = 0; m < params::maxMicSlots; ++m)
             pad.micWeight[static_cast<size_t> (m)] = state.getRawParameterValue (params::padMicId (p, m));
+    }
+    for (int m = 0; m < params::maxMicSlots; ++m)
+    {
+        auto& mic = refs.mics[static_cast<size_t> (m)];
+        mic.level = state.getRawParameterValue (params::micId (m, params::mic::level));
+        mic.mute = state.getRawParameterValue (params::micId (m, params::mic::mute));
+        mic.solo = state.getRawParameterValue (params::micId (m, params::mic::solo));
     }
     refs.masterLevel = state.getRawParameterValue (params::masterLevel);
     return refs;
@@ -107,7 +118,7 @@ bool DrumBlendProcessor::isBusesLayoutSupported (const BusesLayout& layouts) con
 void DrumBlendProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
-    buffer.clear(); // aux outputs stay silent until the mixer (M4)
+    buffer.clear();
 
     // ST-09: an offline bounce waits for sounds that are still loading instead of rendering missing hits.
     const auto offline = isNonRealtime();
@@ -119,9 +130,28 @@ void DrumBlendProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         if (const auto position = host->getPosition())
             playing = position->getIsPlaying();
 
-    auto main = getBusBuffer (buffer, false, 0);
-    engine.process (main, midi, playing, offline);
+    // Every bus the host has enabled; a disabled bus has no channels in the buffer (MXR-11 fallback in the engine).
+    engine::OutputBuses outputs {};
+    for (int bus = 0; bus < std::min (getBusCount (false), engine::numOutputBuses); ++bus)
+    {
+        if (! getBus (false, bus)->isEnabled())
+            continue;
+        const auto first = getChannelIndexInProcessBlockBuffer (false, bus, 0);
+        const auto channels = getBus (false, bus)->getNumberOfChannels();
+        if (channels == 0 || first + channels > buffer.getNumChannels())
+            continue;
+        auto& out = outputs[static_cast<size_t> (bus)];
+        out.left = buffer.getWritePointer (first);
+        out.right = channels > 1 ? buffer.getWritePointer (first + 1) : out.left;
+    }
+    engine.process (outputs, buffer.getNumSamples(), midi, playing, offline);
     midi.clear();
+}
+
+bool DrumBlendProcessor::isOutputBusActive (int bus) const
+{
+    const auto* b = getBus (false, bus);
+    return b != nullptr && b->isEnabled();
 }
 
 juce::AudioProcessorEditor* DrumBlendProcessor::createEditor()

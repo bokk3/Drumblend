@@ -18,13 +18,14 @@ A multi-mic drum sampler plug-in built with JUCE. Users import their own drum re
 | M0 Skeleton | ✅ done | Plug-in shell (silent), 313 automatable parameters, 16 outputs, state save/restore, CI workflow |
 | M1 Import core | ✅ done | Complete import pipeline + `drumblend-import` CLI: naming detection, mic and velocity-layer configuration, 18 checks with phase-safe fixes, calibration, transactional library writer |
 | M2 Core engine | ✅ done | Sample-locked multi-mic playback, Direct/Hermite/sinc interpolation, velocity layers and curves, round robins, envelope, choke groups, polyphony and voice stealing, sample-accurate MIDI, debug UI to load sounds onto pads and play them |
-| M3 Blend & phase | ✅ done (awaiting CI on both platforms) | Linked / Free blend, blend laws incl. loudness-compensated Smart blend, per-layer mic blends, polarity per mic and per pad, As recorded / Library / Custom alignment, auto-align on the loaded audio, Tight timing, velocity-layer crossfade |
-| M4 Mixer engine | next | Pad channels (pan, width), mic VCAs, solo/mute, metering, multi-output |
-| M5–M8 | planned | GUI, Import Wizard, state & presets, memory, release |
+| M3 Blend & phase | ✅ done | Linked / Free blend, blend laws incl. loudness-compensated Smart blend, per-layer mic blends, polarity per mic and per pad, As recorded / Library / Custom alignment, auto-align on the loaded audio, Tight timing, velocity-layer crossfade |
+| M4 Mixer engine | ✅ done (awaiting CI and the Logic / FL multi-out check) | Pad channels with pan, width and balance, mic VCAs, solo/mute matrix with click-free fades, master on Main, peak/RMS/correlation metering, 16 stereo outputs with fallback to Main |
+| M5 GUI | next | Design system, Kit view, Velocity × Mic map, Mixer view, Align view, Browser, Settings |
+| M5b–M8 | planned | Import Wizard, state & presets, memory, release |
 
 The macOS build, AU validation (auval) and pluginval pass in CI. Not verified yet: Logic and FL Studio by hand, and imports of real client recordings. See [`docs/HOST_TESTS.md`](docs/HOST_TESTS.md).
 
-**Playing your own library today:** import it with `drumblend-import`, load DrumBlend in the DAW, click *Open library...* and pick the library folder, select a pad, double-click a sound. Pads play on MIDI notes 36–51 (C1–D#2 in Logic, C3–D#4 in FL Studio) or by clicking them (higher click = louder). The debug window also sets level, tune, start, attack, decay, the mic blend (Linked or Free, blend law), polarity per mic, choke / trigger / round-robin / alignment, Tight timing and the layer crossfade per pad, and runs auto-align. Until the mixer (M4) everything plays on the main output.
+**Playing your own library today:** import it with `drumblend-import`, load DrumBlend in the DAW, click *Open library...* and pick the library folder, select a pad, double-click a sound. Pads play on MIDI notes 36–51 (C1–D#2 in Logic, C3–D#4 in FL Studio) or by clicking them (higher click = louder). The debug window also sets level, tune, start, attack, decay, the mic blend (Linked or Free, blend law), polarity per mic, choke / trigger / round-robin / alignment, Tight timing and the layer crossfade per pad, and runs auto-align. Per pad it also sets the output (Main or Aux 2–16), pan, width, mute and solo, and shows the pad and master meters as text. To use the aux outputs, pick *Multi Output (16x Stereo)* when inserting DrumBlend in Logic, or enable the outputs in FL Studio's wrapper (*Processing* tab); a pad routed to an aux the host has not enabled plays on Main.
 
 ## Documentation
 

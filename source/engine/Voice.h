@@ -64,10 +64,22 @@ struct GainRamp
     }
 };
 
-// Per pad and layer: the blend gain ramp of every kit mic slot for the current block.
+// Gains of every kit mic slot for the current block: the cell gain of the voice's (pad, layer) (ENG-02, 10 ms) and
+// the pad's mute/solo gain (MXR-08, 5 ms).
 struct SlotGains
 {
     std::array<const GainRamp*, 8> ramp {};
+    std::array<const GainRamp*, 8> mute {};
+};
+
+// The two sums of a pad channel (MXR-01): mono mics add into `mono`, stereo mics into `left`/`right`.
+struct PadSums
+{
+    float* mono = nullptr;
+    float* left = nullptr;
+    float* right = nullptr;
+    bool hasMono = false;
+    bool hasStereo = false;
 };
 
 class Voice
@@ -88,9 +100,9 @@ public:
     void fadeOut (int numSamples) noexcept; // steal, choke, all sound off (ENG-18)
     void kill() noexcept;                   // immediate stop, only when no voice is free at all
 
-    // Adds this voice to outL/outR. envelope and gain are scratch buffers of at least numSamples.
-    void render (float* outL, float* outR, int numSamples, const SlotGains& slots, InterpolationQuality quality,
-                 float* envelope, float* gain) noexcept;
+    // Adds this voice to its pad's sums. envelope and gain are scratch buffers of at least numSamples.
+    void render (PadSums& out, int numSamples, const SlotGains& slots, InterpolationQuality quality, float* envelope,
+                 float* gain) noexcept;
 
 private:
     enum class Stage

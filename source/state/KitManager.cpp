@@ -1,5 +1,7 @@
 #include "state/KitManager.h"
 
+#include "engine/Mixer.h"
+
 #include "import/SourceScanner.h"
 #include "library/ManifestJson.h"
 
@@ -41,6 +43,7 @@ juce::ValueTree makeDefaultPad (int index)
     p.setProperty (tightTiming, false, nullptr);
     p.setProperty (preRollMs, 1.0, nullptr);
     p.setProperty (crossfade, 0, nullptr);
+    p.setProperty (output, 0, nullptr);
     return p;
 }
 
@@ -393,6 +396,8 @@ void KitManager::publishSnapshot()
         config.holdMs = juce::jmax (0.0f, static_cast<float> (tree.getProperty (kitIds::holdMs, 0.0)));
         config.releaseMs =
             juce::jlimit (1.0f, 5000.0f, static_cast<float> (tree.getProperty (kitIds::releaseMs, 200.0)));
+        config.output =
+            juce::jlimit (0, engine::numOutputBuses - 1, static_cast<int> (tree.getProperty (kitIds::output, 0)));
 
         const auto& sound = loaded[static_cast<size_t> (p)];
         if (sound == nullptr)
@@ -401,7 +406,11 @@ void KitManager::publishSnapshot()
         longest = std::max (longest, sound->longestSeconds);
 
         for (size_t m = 0; m < sound->mics.size(); ++m)
+        {
             config.micSlot[m] = slotFor (micKey (sound->libraryId, sound->mics[m].id));
+            if (config.micSlot[m] >= 0)
+                snapshot->usedMicSlots |= 1u << config.micSlot[m];
+        }
 
         // Blend (§9): law "library" = the library's default (library.json).
         config.blendLaw =

@@ -87,7 +87,7 @@ TEST_CASE ("Mic suggestions: names, aliases and L/R pairs (MIC-01..04)", "[impor
     CHECK (setup.resolve ("c414").micIndex >= 0);
     CHECK (setup.resolve ("unknown").micIndex < 0);
     CHECK (setup.validate().wasOk());
-    CHECK (setup.mics.front().defaultWeight == 1.0f);
+    CHECK (juce::exactlyEqual (setup.mics.front().defaultWeight, 1.0f));
 }
 
 TEST_CASE ("Mic setup validation (MIC-08)", "[import][mics]")
@@ -110,14 +110,14 @@ TEST_CASE ("Mic setup validation (MIC-08)", "[import][mics]")
 TEST_CASE ("Layer tokens (LAY-01)", "[import][layers]")
 {
     const LayerSetup setup;
-    CHECK (parseLayerToken ("v03", setup).sortKey == 3.0);
+    CHECK (juce::exactlyEqual (parseLayerToken ("v03", setup).sortKey, 3.0));
     CHECK (parseLayerToken ("ff", setup).sortKey > parseLayerToken ("mf", setup).sortKey);
     CHECK (parseLayerToken ("Hard", setup).sortKey > parseLayerToken ("soft", setup).sortKey);
     CHECK (parseLayerToken ("vel100", setup).velocity == 100);
     CHECK (parseLayerToken ("7", setup).recognised);
     CHECK_FALSE (parseLayerToken ("banana", setup).recognised);
-    CHECK (parseRoundRobinToken ("rr12").value_or (0) == 12.0);
-    CHECK (parseRoundRobinToken ("take3").value_or (0) == 3.0);
+    CHECK (juce::exactlyEqual (parseRoundRobinToken ("rr12").value_or (0), 12.0));
+    CHECK (juce::exactlyEqual (parseRoundRobinToken ("take3").value_or (0), 3.0));
 }
 
 TEST_CASE ("Loudness clustering (LAY-01)", "[import][layers]")

@@ -111,7 +111,7 @@ TEST_CASE ("Skeleton renders silence at any block size and survives MIDI", "[pro
 
         processor.processBlock (buffer, midi);
 
-        CHECK (maxAbsSample (buffer) == 0.0f);
+        CHECK (juce::exactlyEqual (maxAbsSample (buffer), 0.0f));
         CHECK (midi.isEmpty());
     }
 

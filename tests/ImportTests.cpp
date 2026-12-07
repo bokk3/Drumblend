@@ -288,7 +288,7 @@ TEST_CASE ("T-IMP-4: consolidation 96 kHz -> 48 kHz keeps timing", "[import][con
     const auto consolidated = runImport (request);
     REQUIRE (consolidated.succeeded());
     REQUIRE (consolidated.written);
-    CHECK (consolidated.library.sampleRate == 48000.0);
+    CHECK (juce::exactlyEqual (consolidated.library.sampleRate, 48000.0));
 
     // Metadata was scaled with the rate.
     const auto& before = original.sounds[0].calibration;
@@ -300,7 +300,7 @@ TEST_CASE ("T-IMP-4: consolidation 96 kHz -> 48 kHz keeps timing", "[import][con
     const auto libraryRoot = temp.dir.getChildFile ("lib");
     double rate = 0.0;
     const auto cond = readAudio (libraryRoot.getChildFile (hit.files.at ("cond")), rate);
-    CHECK (rate == 48000.0);
+    CHECK (juce::exactlyEqual (rate, 48000.0));
     const auto directCond = demo::renderHit (spec, 0, 2, 0, 0, 48000.0);
     const auto onsetLag =
         dsp::estimateLag (bandLimited (directCond, 48000.0), bandLimited (cond, 48000.0), 100, 3000, 48);

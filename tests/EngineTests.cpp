@@ -185,14 +185,15 @@ TEST_CASE ("T-NULL-1: one mic at 100 % plays the file bit-exact", "[engine]")
     const auto definition = demoLibrary().sound ("Kick_Deep");
     const auto source = readFile (juce::File (definition.layers.back().rr.front().files.at ("cond")));
 
-    CHECK (maxAbs (out, 0, offset) == 0.0f);
+    CHECK (juce::exactlyEqual (maxAbs (out, 0, offset), 0.0f));
     for (int ch = 0; ch < 2; ++ch)
     {
         INFO ("channel " << ch);
         CHECK (std::memcmp (out.getReadPointer (ch, offset), source.getReadPointer (0),
                             sizeof (float) * static_cast<size_t> (source.getNumSamples())) == 0);
     }
-    CHECK (maxAbs (out, offset + source.getNumSamples(), 32000 - offset - source.getNumSamples()) == 0.0f);
+    CHECK (juce::exactlyEqual (maxAbs (out, offset + source.getNumSamples(), 32000 - offset - source.getNumSamples()),
+                               0.0f));
 }
 
 TEST_CASE ("T-MIDI-1: notes start on their exact sample at any block size", "[engine]")
@@ -421,7 +422,7 @@ TEST_CASE ("Velocity picks the layer, sets the gain and respects the kit setting
     CHECK (map.map (40).layer == 0);
     CHECK (map.map (41).layer == 1);
     CHECK (map.map (127).layer == 2);
-    CHECK (map.map (127).gain == 1.0f);
+    CHECK (juce::exactlyEqual (map.map (127).gain, 1.0f));
     CHECK (map.map (91).gain == Catch::Approx (std::pow (10.0f, -6.0f / 20.0f)).margin (1.0e-4f)); // bottom of zone: -Z
 
     VelocitySettings soft;
@@ -455,7 +456,7 @@ TEST_CASE ("Velocity picks the layer, sets the gain and respects the kit setting
     range.extraRangeDb = 12.0f; // VEL-08
     range.intraLayerDb = 0.0f;
     const auto ranged = VelocityMap::build (range, library, {}, 6.0f);
-    CHECK (ranged.map (127).gain == 1.0f);
+    CHECK (juce::exactlyEqual (ranged.map (127).gain, 1.0f));
     CHECK (ranged.map (64).gain ==
            Catch::Approx (std::pow (10.0f, -12.0f * (1.0f - 64.0f / 127.0f) / 20.0f)).margin (1e-4f));
 }

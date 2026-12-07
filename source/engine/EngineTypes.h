@@ -28,7 +28,22 @@ enum class RoundRobinMode : std::uint8_t
 enum class AlignmentMode : std::uint8_t
 {
     asRecorded, // PH-07
-    library     // PH-08 (Custom = M3)
+    library,    // PH-08
+    custom      // PH-09
+};
+
+enum class BlendMode : std::uint8_t
+{
+    linked, // MIX-01: shares sum to 100 %, loudness held by the blend law
+    free    // MIX-02: independent mic faders
+};
+
+enum class BlendLaw : std::uint8_t
+{
+    linear,
+    equalPower,
+    compromise,
+    smart // §9.4, default
 };
 
 enum class InterpolationQuality : std::uint8_t

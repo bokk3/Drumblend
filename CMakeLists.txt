@@ -92,6 +92,9 @@ set(DRUMBLEND_CORE_SOURCES
     source/PluginEditor.cpp
     source/state/Parameters.cpp
     source/state/KitManager.cpp
+    source/state/BlendCommands.cpp
+    source/engine/Blend.cpp
+    source/engine/PhaseAnalysis.cpp
     source/engine/SoundData.cpp
     source/engine/Interpolator.cpp
     source/engine/Velocity.cpp
@@ -183,6 +186,8 @@ if(DRUMBLEND_BUILD_TESTS)
         tests/MappingTests.cpp
         tests/ImportTests.cpp
         tests/EngineTests.cpp
+        tests/BlendTests.cpp
+        tests/PhaseTests.cpp
         tests/AllocationCounter.cpp)
 
     juce_add_console_app(DrumBlendTests PRODUCT_NAME "DrumBlendTests")

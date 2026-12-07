@@ -1,12 +1,14 @@
 #pragma once
 
 #include "engine/KitSnapshot.h"
+#include "engine/PhaseAnalysis.h"
 #include "library/LibraryModel.h"
 
 #include <juce_data_structures/juce_data_structures.h>
 #include <juce_events/juce_events.h>
 
 #include <mutex>
+#include <optional>
 
 // The kit on the non-audio side: which sound sits on which pad, pad settings, the kit mic slot table (LIB-14),
 // loading sounds in the background and publishing snapshots to the engine (SPEC ENG-29). Thread-safe; never
@@ -62,6 +64,33 @@ public:
 
     juce::StringArray getMicSlotNames() const; // index = parameter slot
 
+    // The loaded sound's mics: id and kit mic slot (-1 = none), in sound mic order. Empty while not loaded.
+    struct PadMic
+    {
+        juce::String id;
+        int slot = -1;
+        double librarySamples = 0.0; // library alignment (PH-08)
+    };
+    std::vector<PadMic> getPadMics (int pad) const;
+    int getPadNumLayers (int pad) const;
+    juce::String getPadCategory (int pad) const;
+
+    // Phase (SPEC §10). Polarity flips are relative to the library polarity (PH-11). Setting a mic's offset switches
+    // the pad to Custom alignment, starting every other mic from the offset it had (PH-09).
+    void setMicPolarityFlipped (int pad, const juce::String& micId, bool flipped);
+    bool isMicPolarityFlipped (int pad, const juce::String& micId) const;
+    void setMicAlignment (int pad, const juce::String& micId, double sourceSamples);
+    // Offsets in effect for the pad's alignment mode, sound mic order (source samples).
+    std::array<double, engine::maxMicsPerSound> getEffectiveAlignment (int pad) const;
+
+    // Auto-align (§10.5) on the loaded sound; applies confident results as Custom alignment and polarity flips.
+    // Runs on the calling thread (not the message thread for long sounds): the GUI calls it in the background.
+    engine::AlignmentAnalysis autoAlign (int pad, int layer = -1, engine::AlignBy by = engine::AlignBy::correlation);
+
+    // Per-layer blend override (VEL-15, MIX-09): raw weights per kit mic slot; nullopt = Inherit.
+    void setLayerBlend (int pad, int layer, const std::optional<std::array<float, 8>>& raw);
+    std::optional<std::array<float, 8>> getLayerBlend (int pad, int layer) const;
+
     bool isLoading() const noexcept { return pendingLoads.load() > 0; }
     bool waitUntilLoaded (int timeoutMs); // ST-09 (offline render) and tests
     double getLongestSoundSeconds() const noexcept { return longestSeconds.load(); }
@@ -76,6 +105,12 @@ private:
     void startLoading (int pad);
     void publishSnapshot();
     juce::Result assignMicSlots (const library::LibraryDefinition& library, const juce::StringArray& mics);
+    juce::ValueTree micNode (int pad, const juce::String& micId, bool create);
+    juce::ValueTree layerNode (int pad, int layer, bool create);
+    std::array<double, engine::maxMicsPerSound> effectiveAlignmentLocked (int pad) const;
+    void updateCovariance (int pad, engine::PadConfig& config);
+    void beginJob();
+    void endJob();
     int slotFor (const juce::String& key) const;
     const LibraryInfo* cachedLibrary (const juce::File& root);
 
@@ -87,6 +122,15 @@ private:
     std::array<std::uint64_t, engine::numPads> loadTicket {};
     std::map<juce::String, LibraryInfo> libraries;
     std::uint32_t loadGeneration = 0;
+
+    // MIX-07: covariance measured for the pad's current timing, computed in the background.
+    struct CovarianceCache
+    {
+        const engine::SoundData* sound = nullptr;
+        juce::String key, pendingKey;
+        engine::MicCovariance covariance;
+    };
+    std::array<CovarianceCache, engine::numPads> covarianceCache;
 
     std::atomic<int> pendingLoads { 0 };
     std::atomic<double> longestSeconds { 0.0 };
@@ -128,5 +172,19 @@ const juce::Identifier extraRangeDb { "extraRangeDb" };
 const juce::Identifier lockedLayer { "lockedLayer" };
 const juce::Identifier holdMs { "holdMs" };
 const juce::Identifier releaseMs { "releaseMs" };
+const juce::Identifier blendMode { "blendMode" };     // "linked" | "free"
+const juce::Identifier blendLaw { "blendLaw" };       // "library" | "linear" | "equalPower" | "compromise" | "smart"
+const juce::Identifier polarity { "polarity" };       // pad polarity switch (PH-11), bool
+const juce::Identifier tightTiming { "tightTiming" }; // PH-13, bool
+const juce::Identifier preRollMs { "preRollMs" };
+const juce::Identifier crossfade { "crossfade" }; // VEL-13 width in velocity steps
+// Pad children: <Mic id flip align/> per sound mic, <Layer index override weights/> per layer.
+const juce::Identifier mic { "Mic" };
+const juce::Identifier id { "id" };
+const juce::Identifier flip { "flip" };
+const juce::Identifier align { "align" };
+const juce::Identifier layer { "Layer" };
+const juce::Identifier overridden { "override" };
+const juce::Identifier weights { "weights" };
 } // namespace kitIds
 } // namespace drumblend::state

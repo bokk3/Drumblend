@@ -1,5 +1,7 @@
 #include "engine/SoundData.h"
 
+#include <cmath>
+
 namespace drumblend::engine
 {
 namespace
@@ -30,6 +32,19 @@ juce::Result readChannel (const juce::File& file, juce::AudioFormatManager& form
     return juce::Result::ok();
 }
 } // namespace
+
+BlendLaw blendLawFromString (const juce::String& text, BlendLaw fallback)
+{
+    if (text == "linear")
+        return BlendLaw::linear;
+    if (text == "equalPower")
+        return BlendLaw::equalPower;
+    if (text == "compromise")
+        return BlendLaw::compromise;
+    if (text == "smart")
+        return BlendLaw::smart;
+    return fallback;
+}
 
 int SoundData::indexOfMic (const juce::String& micId) const
 {
@@ -74,6 +89,8 @@ juce::Result loadSound (const juce::File& libraryRoot, const library::LibraryDef
         }
         sound->mics.push_back (info);
     }
+    sound->referenceMic = std::max (0, sound->indexOfMic (library.referenceMic));
+    sound->defaultBlendLaw = blendLawFromString (library.defaultBlendLaw, BlendLaw::smart);
 
     for (const auto& layer : definition.layers)
     {
@@ -83,6 +100,25 @@ juce::Result loadSound (const juce::File& libraryRoot, const library::LibraryDef
         layerAudio.velHi = layer.velHi;
         layerAudio.gainDb = layer.gainDb;
 
+        // Covariance in sound mic order; only used when it is complete and finite.
+        const auto numMics = static_cast<int> (sound->mics.size());
+        if (static_cast<int> (layer.covariance.size()) == numMics)
+        {
+            bool complete = true;
+            for (int i = 0; i < numMics && complete; ++i)
+            {
+                const auto& row = layer.covariance[static_cast<size_t> (i)];
+                complete = static_cast<int> (row.size()) == numMics;
+                for (int j = 0; j < numMics && complete; ++j)
+                {
+                    const auto value = row[static_cast<size_t> (j)];
+                    complete = std::isfinite (value) && std::abs (value) <= 1.001f;
+                    layerAudio.covariance.set (i, j, i == j ? 1.0f : std::clamp (value, -1.0f, 1.0f));
+                }
+            }
+            layerAudio.covariance.valid = complete && numMics > 0;
+        }
+
         for (const auto& hit : layer.rr)
         {
             if (cancel != nullptr && cancel->load())
@@ -90,6 +126,7 @@ juce::Result loadSound (const juce::File& libraryRoot, const library::LibraryDef
 
             HitAudio hitAudio;
             hitAudio.startTrim = hit.startTrim;
+            hitAudio.onset = hit.onsetSample;
             hitAudio.endFade = hit.endFadeSamples;
 
             for (size_t m = 0; m < sound->mics.size(); ++m)

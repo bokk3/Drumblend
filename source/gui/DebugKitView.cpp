@@ -75,7 +75,10 @@ DebugKitView::DebugKitView (DrumBlendProcessor& p)
         chokeBox.addItem ("Choke " + juce::String (g), g + 1);
     triggerBox.addItemList ({ "One-shot", "Gate" }, 1);
     roundRobinBox.addItemList ({ "RR cycle", "RR random", "RR off" }, 1);
-    alignmentBox.addItemList ({ "Library aligned", "As recorded" }, 1);
+    alignmentBox.addItemList ({ "Library aligned", "As recorded", "Custom" }, 1);
+    blendModeBox.addItemList ({ "Linked", "Free" }, 1);
+    blendLawBox.addItemList ({ "Library law", "Linear", "Equal power", "Compromise", "Smart" }, 1);
+    crossfadeBox.addItemList ({ "No layer xfade", "Xfade 4", "Xfade 8", "Xfade 16", "Xfade 32" }, 1);
 
     chokeBox.onChange = [this]
     { kit.setPadProperty (selectedPad, state::kitIds::chokeGroup, chokeBox.getSelectedId() - 1); };
@@ -89,11 +92,50 @@ DebugKitView::DebugKitView (DrumBlendProcessor& p)
     };
     alignmentBox.onChange = [this]
     {
+        static const char* const modes[] { "library", "asRecorded", "custom" };
         kit.setPadProperty (selectedPad, state::kitIds::alignment,
-                            alignmentBox.getSelectedId() == 2 ? "asRecorded" : "library");
+                            modes[std::clamp (alignmentBox.getSelectedId() - 1, 0, 2)]);
     };
-    for (auto* box : { &chokeBox, &triggerBox, &roundRobinBox, &alignmentBox })
+    blendModeBox.onChange = [this]
+    {
+        kit.setPadProperty (selectedPad, state::kitIds::blendMode,
+                            blendModeBox.getSelectedId() == 2 ? "free" : "linked");
+        selectPad (selectedPad); // the mic sliders change meaning
+    };
+    blendLawBox.onChange = [this]
+    {
+        static const char* const laws[] { "library", "linear", "equalPower", "compromise", "smart" };
+        kit.setPadProperty (selectedPad, state::kitIds::blendLaw,
+                            laws[std::clamp (blendLawBox.getSelectedId() - 1, 0, 4)]);
+    };
+    crossfadeBox.onChange = [this]
+    {
+        static const int widths[] { 0, 4, 8, 16, 32 };
+        kit.setPadProperty (selectedPad, state::kitIds::crossfade,
+                            widths[std::clamp (crossfadeBox.getSelectedId() - 1, 0, 4)]);
+    };
+    tightButton.onClick = [this]
+    { kit.setPadProperty (selectedPad, state::kitIds::tightTiming, tightButton.getToggleState()); };
+    autoAlignButton.onClick = [this] { runAutoAlign(); };
+    for (auto* box :
+         { &chokeBox, &triggerBox, &roundRobinBox, &alignmentBox, &blendModeBox, &blendLawBox, &crossfadeBox })
         addAndMakeVisible (*box);
+    addAndMakeVisible (tightButton);
+    addAndMakeVisible (autoAlignButton);
+
+    for (int slot = 0; slot < 8; ++slot)
+    {
+        auto& button = polarityButtons[static_cast<size_t> (slot)];
+        button.setButtonText (juce::CharPointer_UTF8 ("\xc3\x98")); // Ø
+        button.setTooltip ("Invert this mic's polarity on the selected pad");
+        button.onClick = [this, slot]
+        {
+            if (const auto id = micIdForSlot (slot); id.isNotEmpty())
+                kit.setMicPolarityFlipped (selectedPad, id,
+                                           polarityButtons[static_cast<size_t> (slot)].getToggleState());
+        };
+        addAndMakeVisible (button);
+    }
 
     if (const juce::File last (processor.getLastLibraryFolder()); last.isDirectory())
         loadLibrary (last);
@@ -181,12 +223,63 @@ void DebugKitView::selectPad (int pad)
                               juce::dontSendNotification);
     const auto rr = kit.getPadProperty (pad, state::kitIds::roundRobin).toString();
     roundRobinBox.setSelectedId (rr == "random" ? 2 : (rr == "off" ? 3 : 1), juce::dontSendNotification);
-    alignmentBox.setSelectedId (kit.getPadProperty (pad, state::kitIds::alignment).toString() == "asRecorded" ? 2 : 1,
+    const auto alignment = kit.getPadProperty (pad, state::kitIds::alignment).toString();
+    alignmentBox.setSelectedId (alignment == "asRecorded" ? 2 : (alignment == "custom" ? 3 : 1),
                                 juce::dontSendNotification);
+    const bool free = kit.getPadProperty (pad, state::kitIds::blendMode).toString() == "free";
+    blendModeBox.setSelectedId (free ? 2 : 1, juce::dontSendNotification);
+    const juce::StringArray laws { "library", "linear", "equalPower", "compromise", "smart" };
+    blendLawBox.setSelectedId (
+        std::max (0, laws.indexOf (kit.getPadProperty (pad, state::kitIds::blendLaw).toString())) + 1,
+        juce::dontSendNotification);
+    const juce::Array<int> widths { 0, 4, 8, 16, 32 };
+    crossfadeBox.setSelectedId (
+        std::max (0, widths.indexOf (static_cast<int> (kit.getPadProperty (pad, state::kitIds::crossfade)))) + 1,
+        juce::dontSendNotification);
+    tightButton.setToggleState (static_cast<bool> (kit.getPadProperty (pad, state::kitIds::tightTiming)),
+                                juce::dontSendNotification);
+    for (int slot = 0; slot < 8; ++slot)
+    {
+        const auto id = micIdForSlot (slot);
+        auto& button = polarityButtons[static_cast<size_t> (slot)];
+        button.setEnabled (id.isNotEmpty());
+        button.setToggleState (id.isNotEmpty() && kit.isMicPolarityFlipped (pad, id), juce::dontSendNotification);
+    }
 
-    settingsLabel.setText ("Pad " + juce::String (pad + 1) + " - mic blend (Linked: shares of the total)",
+    settingsLabel.setText ("Pad " + juce::String (pad + 1) +
+                               (free ? " - mic faders (Free: 0 dB at 75 %, +6 dB at the top)"
+                                     : " - mic blend (Linked: shares of the total)"),
                            juce::dontSendNotification);
     repaint();
+}
+
+juce::String DebugKitView::micIdForSlot (int slot) const
+{
+    for (const auto& mic : kit.getPadMics (selectedPad))
+        if (mic.slot == slot)
+            return mic.id;
+    return {};
+}
+
+void DebugKitView::runAutoAlign()
+{
+    // Debug UI: runs on the message thread (the real Align view runs it in the background, M5).
+    const auto result = kit.autoAlign (selectedPad);
+    const auto mics = kit.getPadMics (selectedPad);
+    if (result.mics.empty() || mics.size() != result.mics.size())
+    {
+        errorText = "Auto-align: no sound loaded on this pad";
+        return;
+    }
+    juce::StringArray parts;
+    for (size_t m = 0; m < mics.size(); ++m)
+    {
+        const auto& r = result.mics[m];
+        parts.add (mics[m].id + " " + (r.applied ? juce::String (r.offset, 2) + " smp" : juce::String ("kept")) +
+                   (r.flipPolarity ? " inverted" : "") + " (conf " + juce::String (r.confidence, 2) + ")");
+    }
+    errorText = "Auto-align: " + parts.joinIntoString (", ");
+    selectPad (selectedPad);
 }
 
 juce::Rectangle<int> DebugKitView::padBounds (int pad) const
@@ -344,7 +437,7 @@ void DebugKitView::resized()
     clearButton.setBounds (buttons.removeFromLeft (90));
     area.removeFromBottom (8);
 
-    auto settings = area.removeFromBottom (std::min (330, area.getHeight() / 2));
+    auto settings = area.removeFromBottom (std::min (390, area.getHeight() / 2));
     soundList.setBounds (area);
 
     auto knobs = settings.removeFromTop (110);
@@ -361,13 +454,20 @@ void DebugKitView::resized()
     for (auto* box : { &chokeBox, &triggerBox, &roundRobinBox, &alignmentBox })
         box->setBounds (boxes.removeFromLeft (boxWidth).reduced (2, 0));
 
+    auto blendRow = settings.removeFromTop (30).reduced (0, 3);
+    const auto cellWidth = blendRow.getWidth() / 5;
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &blendModeBox, &blendLawBox, &crossfadeBox,
+                                                                        &tightButton, &autoAlignButton })
+        c->setBounds (blendRow.removeFromLeft (cellWidth).reduced (2, 0));
+
     settingsLabel.setBounds (settings.removeFromTop (20));
     const auto micWidth = settings.getWidth() / static_cast<int> (micSliders.size());
-    for (auto& s : micSliders)
+    for (size_t m = 0; m < micSliders.size(); ++m)
     {
         auto cell = settings.removeFromLeft (micWidth);
-        s.label.setBounds (cell.removeFromTop (18));
-        s.slider.setBounds (cell);
+        micSliders[m].label.setBounds (cell.removeFromTop (18));
+        polarityButtons[m].setBounds (cell.removeFromBottom (22).withSizeKeepingCentre (44, 22));
+        micSliders[m].slider.setBounds (cell);
     }
 }
 } // namespace drumblend

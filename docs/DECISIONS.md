@@ -137,3 +137,34 @@ Decisions taken where the spec was silent, ambiguous or had to change. Newest at
 - Context: The macOS CI job took ~15 minutes: a Universal build compiles everything twice, LTO links each binary slowly, JUCE is compiled once per target (D-0002), JUCE 9 builds libwebp by default, and nothing was cached.
 - Decision: `JUCE_USE_WEBP=0` (we never load WebP). New option `DRUMBLEND_LTO` (default `ON`). CI uses Ninja + ccache (cache kept between runs). Pushes and pull requests build the runner's own architecture without LTO; tags `v*` build Universal + LTO, i.e. the binaries we ship. Compiling JUCE once for all targets is a possible later step.
 - Spec refs: §16 (build & CI)
+
+## D-0025 — Blend gains per pad, layer and mic slot
+- Context: Per-layer blend overrides (VEL-15) and Smart's per-layer covariance (§9.4) make the gain of a mic depend on the layer a voice plays. M2 had one ramp per pad and mic slot.
+- Decision: One `GainRamp` per (pad, layer, kit mic slot), holding blend law × Smart gain × user polarity × pad level × master. Only layers with a playing voice are updated each block; a layer that starts from silence snaps to its target (as pads did in M2), so output never depends on earlier blocks (T-BLOCK-1). Fixed per-hit factors (velocity, trim, library polarity, import correction) stay in the voice. User polarity sits in the ramp, so a flip during playback is a 10 ms crossfade through zero, not a click.
+- Spec refs: MIX-06, §9.5, PH-11, ENG-02
+
+## D-0026 — Range of custom alignment offsets
+- Context: PH-09 gives ±5 ms for Custom offsets, but the import measures room mics up to 20 ms away (D-0009). Switching to Custom starts from the library values and must not clip them.
+- Decision: Custom offsets are stored in source samples and accepted up to ±20 ms. The M5 Align view's fine control spans ±5 ms around the current value.
+- Spec refs: PH-09
+
+## D-0027 — Re-measuring the covariance for Smart (MIX-07)
+- Decision: When a pad's offsets differ from the library's (As recorded, or Custom with changed offsets) and the pad uses Smart in Linked mode, the loader pool measures the covariance of the loudest layer, all round robins, window onset → +300 ms, K-weighted, with the import's per-hit corrections and the pad's offsets, and uses it for every layer of that pad. Until it is ready the previous measurement stays in use (or the library's, if there is none). Polarity flips need no measurement: the engine folds them into the covariance (`s_i s_j C_ij`). The work counts as pending, so offline renders (ST-09) and tests wait for it.
+- Spec refs: MIX-07, MIX-08, ST-09
+
+## D-0028 — Auto-align details
+- Decision: The reference is the library's reference mic. Offsets are measured on the audio in RAM and exclude the per-hit import corrections, so they mean the same as `alignSamples`. Mics below confidence 0.3 or with the peak at the search limit (±5 ms by default) keep their current offset. *Transient onset* mode aligns detected onsets and leaves polarity alone. Results are applied as Custom alignment plus polarity flips relative to the library polarity. `KitManager::autoAlign` runs on the calling thread; the M5 Align view will call it in the background.
+- Spec refs: §10.5, PH-09, PH-12
+
+## D-0029 — Tight timing and the layer crossfade
+- Decision: Tight timing starts a hit at the reference mic's onset minus the pre-roll (default 1 ms), for all mics alike (PH-05). The crossfade (VEL-13) starts two voices, one per layer, each with its own round robin and blend; both count towards the pad's polyphony. While the crossfade width is above 0, Tight timing is on regardless of the switch (VEL-14). The warning text belongs to the M5 GUI.
+- Spec refs: PH-13, VEL-13, VEL-14, ENG-15
+
+## D-0030 — T-SMART-1 fixtures
+- Context: The demo kit's three mics are filtered and delayed copies of one source: after alignment they are nearly coherent, so even Linear stays within 0.02 dB and the test proves little.
+- Decision: T-SMART-1 runs on the demo kit and on a hand-made close / overhead / room fixture with partly independent signals (correlation about 0.7 and 0.2) and measured covariance. There Smart stays within 0.01 dB while Linear is off by more than 2 dB; the test checks both, so it fails if the compensation stops working. Real client recordings should be checked the same way once available.
+- Spec refs: T-SMART-1, §9.4
+
+## D-0031 — Blend law default and what moves to M5
+- Decision: A pad's blend law defaults to "library", meaning the library's `defaultBlendLaw` (normally Smart). The blend pad (MIX-11/12), *Paste blend* (MIX-10) and the Align view (PH-14) are GUI and come with M5; their logic (`state::blend` commands, `KitManager::autoAlign`) is done.
+- Spec refs: MIX-09..12, PH-14

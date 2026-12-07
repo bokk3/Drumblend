@@ -18,12 +18,13 @@ A multi-mic drum sampler plug-in built with JUCE. Users import their own drum re
 | M0 Skeleton | ✅ done | Plug-in shell (silent), 313 automatable parameters, 16 outputs, state save/restore, CI workflow |
 | M1 Import core | ✅ done | Complete import pipeline + `drumblend-import` CLI: naming detection, mic and velocity-layer configuration, 18 checks with phase-safe fixes, calibration, transactional library writer |
 | M2 Core engine | ✅ done | Sample-locked multi-mic playback, Direct/Hermite/sinc interpolation, velocity layers and curves, round robins, envelope, choke groups, polyphony and voice stealing, sample-accurate MIDI, debug UI to load sounds onto pads and play them |
-| M3 Blend & phase | next | Blend laws incl. Smart blend, per-layer mic blends, custom alignment, Align view logic |
-| M4–M8 | planned | Mixer, GUI, Import Wizard, state & presets, memory, release |
+| M3 Blend & phase | ✅ done (awaiting CI on both platforms) | Linked / Free blend, blend laws incl. loudness-compensated Smart blend, per-layer mic blends, polarity per mic and per pad, As recorded / Library / Custom alignment, auto-align on the loaded audio, Tight timing, velocity-layer crossfade |
+| M4 Mixer engine | next | Pad channels (pan, width), mic VCAs, solo/mute, metering, multi-output |
+| M5–M8 | planned | GUI, Import Wizard, state & presets, memory, release |
 
-Not verified yet: the macOS / AU build (no Mac CI run so far) and imports of real client recordings. See [`docs/HOST_TESTS.md`](docs/HOST_TESTS.md).
+The macOS build, AU validation (auval) and pluginval pass in CI. Not verified yet: Logic and FL Studio by hand, and imports of real client recordings. See [`docs/HOST_TESTS.md`](docs/HOST_TESTS.md).
 
-**Playing your own library today:** import it with `drumblend-import`, load DrumBlend in the DAW, click *Open library...* and pick the library folder, select a pad, double-click a sound. Pads play on MIDI notes 36–51 (C1–D#2 in Logic, C3–D#4 in FL Studio) or by clicking them (higher click = louder). The debug window also sets level, tune, start, attack, decay, the mic blend and choke / trigger / round-robin / alignment per pad. Until the mixer (M4) everything plays on the main output.
+**Playing your own library today:** import it with `drumblend-import`, load DrumBlend in the DAW, click *Open library...* and pick the library folder, select a pad, double-click a sound. Pads play on MIDI notes 36–51 (C1–D#2 in Logic, C3–D#4 in FL Studio) or by clicking them (higher click = louder). The debug window also sets level, tune, start, attack, decay, the mic blend (Linked or Free, blend law), polarity per mic, choke / trigger / round-robin / alignment, Tight timing and the layer crossfade per pad, and runs auto-align. Until the mixer (M4) everything plays on the main output.
 
 ## Documentation
 
@@ -112,7 +113,7 @@ Source files are never modified. Errors need an explicit decision (`--fix QA-02=
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-52 test cases cover parameters, bus layouts, state, manifests, analysis DSP, naming patterns, mic/layer setup, the import pipeline end to end (T-IMP-0…8) and the engine (T-NULL-1, T-BLOCK-1, T-MIDI-1, T-RR-1, T-CLICK-1, T-RT-1, alignment, velocity, round robins, interpolation, snapshot reclamation). The full run takes about a minute. A CPU benchmark is available as a hidden test: `DrumBlendTests "[.benchmark]"`.
+71 test cases cover parameters, bus layouts, state, manifests, analysis DSP, naming patterns, mic/layer setup, the import pipeline end to end (T-IMP-0…8), the engine (T-NULL-1, T-BLOCK-1, T-MIDI-1, T-RR-1, T-CLICK-1, T-RT-1, alignment, velocity, round robins, interpolation, snapshot reclamation) and blend & phase (T-NULL-2, T-POL-1, T-ALIGN-1/2, T-SMART-1, blend laws, auto-align, Tight timing, layer overrides and crossfade). The full run takes a few minutes. A CPU benchmark is available as a hidden test: `DrumBlendTests "[.benchmark]"`.
 
 CI (`.github/workflows/build.yml`) builds Windows and macOS, runs the tests, pluginval (strictness 10) and auval, checks formatting with clang-format 21.1.8, and uploads the plug-ins and the CLI as artefacts. Pushes and pull requests build quickly: Ninja + ccache, the runner's own architecture only (arm64 on macOS), no LTO. Release tags (`v*`) build what ships: Universal macOS binaries with LTO (D-0024).
 

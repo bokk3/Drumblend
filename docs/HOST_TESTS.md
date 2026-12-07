@@ -20,11 +20,22 @@ Manual host test log (SPEC §17.3). One row per run. Result: ✅ pass · ⚠️ 
 
 1. Import a few sounds (`docs/IMPORT.md`), insert DrumBlend, *Open library...*, put sounds on pads 1–4 (double-click).
 2. Play notes 36–39 from the piano roll / a controller: soft notes play soft layers, hard notes hard layers; repeated notes cycle through the takes.
-3. Mic blend sliders: 100 % of one mic, then 50/50 of two — no level jump of more than a few dB (loudness-neutral blending arrives in M3), no flanging.
+3. Mic blend sliders: 100 % of one mic, then 50/50 of two — no flanging (loudness: see the M3 test).
 4. Alignment *Library aligned* vs *As recorded*: the difference is audible on spaced mics, never a delay of the whole hit.
 5. Choke: put two sounds in the same choke group; the second cuts the first without a click.
 6. Change the buffer size and sample rate during playback; bounce/export right after opening the project (no missing hits, ST-09).
 7. Save, close, reopen: the pads reload their sounds and settings.
+
+## M3 blend & phase smoke test
+
+1. Law *Smart* (or *Library law*): sweep a pad from 100 % condenser to 50/50 ribbon + dynamic to 100 % ribbon while a loop plays. The loudness stays put (within about 1 dB); *Linear* dips and *Equal power* bulges on very different mics.
+2. *Free*: each mic slider is a fader (0 dB at 75 %); adding a mic makes the pad louder, as expected.
+3. Ø on one mic while the pad plays: the sound changes (thinner or fuller), no click. With two identical-sounding close mics, 50/50 with one inverted nearly cancels.
+4. *Auto-align* on a pad with spaced mics: the status line lists an offset per mic; the attack gets tighter. *As recorded* again for comparison.
+5. *Tight timing*: soft and hard notes, and all takes, start with the same feel; nothing gets late.
+6. *Xfade 16*: notes around a layer boundary play both layers; with Tight timing forced on there is no flam.
+7. Automate a mic weight in the DAW: the blend follows smoothly; the other mics' sliders do not move (normalisation is in the DSP, MIX-04).
+8. Save, close, reopen: blend mode and law, polarity, custom offsets, Tight timing and crossfade are restored.
 
 ## M1 import smoke test (real recordings)
 

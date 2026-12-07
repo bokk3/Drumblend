@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 
 namespace drumblend::engine
 {
@@ -92,11 +93,35 @@ VelocityMap VelocityMap::build (const VelocitySettings& settings, const std::vec
         for (int v = 1; v < 128; ++v)
             map.layer[static_cast<size_t> (v)] = static_cast<std::int8_t> (settings.lockedLayer);
 
+    // Neighbours for the crossfade: enabled layers in ascending zone order.
+    map.nextLayer.fill (-1);
+    if (! map.locked)
+    {
+        std::vector<int> order;
+        for (int l = 0; l < numLayers; ++l)
+            if (ranges[static_cast<size_t> (l)].first <= ranges[static_cast<size_t> (l)].second)
+                order.push_back (l);
+        std::sort (order.begin(), order.end(), [&] (int a, int b)
+                   { return ranges[static_cast<size_t> (a)].first < ranges[static_cast<size_t> (b)].first; });
+        for (size_t k = 0; k + 1 < order.size(); ++k)
+            map.nextLayer[static_cast<size_t> (order[k])] = static_cast<std::int8_t> (order[k + 1]);
+    }
+    map.crossfadeWidth = static_cast<float> (std::clamp (settings.crossfadeWidth, 0, 32));
+
     map.intraLayerDb = settings.intraLayerDb >= 0.0f
                            ? std::min (settings.intraLayerDb, 12.0f)
                            : (soundInterLayerStepDb > 0.0f ? std::min (soundInterLayerStepDb, 12.0f) : 4.0f);
     map.extraRangeDb = std::clamp (settings.extraRangeDb, 0.0f, 24.0f);
     return map;
+}
+
+float VelocityMap::gainFor (int layerIndex, float v) const noexcept
+{
+    const auto l = static_cast<size_t> (layerIndex);
+    const auto lo = zoneLo[l], hi = zoneHi[l];
+    const auto t = hi > lo ? std::clamp ((v - lo) / (hi - lo), 0.0f, 1.0f) : 1.0f;
+    const auto gainDb = -intraLayerDb * (1.0f - t) - extraRangeDb * (1.0f - v / 127.0f) + layerGainDb[l];
+    return std::pow (10.0f, gainDb / 20.0f);
 }
 
 VelocityMap::Result VelocityMap::map (int velocity) const noexcept
@@ -108,11 +133,35 @@ VelocityMap::Result VelocityMap::map (int velocity) const noexcept
     if (result.layer < 0)
         return result;
 
-    const auto l = static_cast<size_t> (result.layer);
-    const auto lo = zoneLo[l], hi = zoneHi[l];
-    const auto t = hi > lo ? std::clamp ((v - lo) / (hi - lo), 0.0f, 1.0f) : 1.0f;
-    const auto gainDb = -intraLayerDb * (1.0f - t) - extraRangeDb * (1.0f - v / 127.0f) + layerGainDb[l];
-    result.gain = std::pow (10.0f, gainDb / 20.0f);
+    result.gain = gainFor (result.layer, v);
+    if (locked || crossfadeWidth <= 0.0f)
+        return result;
+
+    // VEL-13: inside the zone of width X around a boundary both layers play, with equal-power gains.
+    auto crossfade = [&] (int lower, int upper) -> bool
+    {
+        if (lower < 0 || upper < 0)
+            return false;
+        const auto boundary = zoneHi[static_cast<size_t> (lower)] + 0.5f;
+        const auto x = (v - (boundary - 0.5f * crossfadeWidth)) / crossfadeWidth;
+        if (x <= 0.0f || x >= 1.0f)
+            return false;
+        const auto angle = 0.5f * std::numbers::pi_v<float> * x;
+        result.layer = lower;
+        result.gain = gainFor (lower, v) * std::cos (angle);
+        result.layer2 = upper;
+        result.gain2 = gainFor (upper, v) * std::sin (angle);
+        return true;
+    };
+
+    if (crossfade (result.layer, nextLayer[static_cast<size_t> (result.layer)]))
+        return result;
+    for (int l = 0; l < maxLayers; ++l) // the layer below, whose upper boundary may be ours
+        if (nextLayer[static_cast<size_t> (l)] == result.layer)
+        {
+            crossfade (l, result.layer);
+            break;
+        }
     return result;
 }
 

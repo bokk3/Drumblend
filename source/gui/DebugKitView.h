@@ -4,8 +4,8 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
-// Minimal debug interface for M2: open a library, put sounds on pads, play pads, edit the core parameters of the
-// selected pad. Replaced by the real interface in M5 (SPEC §14).
+// Minimal debug interface for M2/M3: open a library, put sounds on pads, play pads, edit the core parameters, the mic
+// blend and the phase settings of the selected pad. Replaced by the real interface in M5 (SPEC §14).
 namespace drumblend
 {
 class DrumBlendProcessor;
@@ -32,6 +32,8 @@ private:
     void loadLibrary (const juce::File& root);
     void assignSelected();
     void selectPad (int pad);
+    void runAutoAlign();
+    juce::String micIdForSlot (int slot) const;
     juce::Rectangle<int> padBounds (int pad) const;
 
     DrumBlendProcessor& processor;
@@ -59,6 +61,10 @@ private:
     std::array<LabelledSlider, 6> padSliders; // level, tune, fine, start, attack, decay
     std::array<LabelledSlider, 8> micSliders; // mic slots
     juce::ComboBox chokeBox, triggerBox, roundRobinBox, alignmentBox;
+    juce::ComboBox blendModeBox, blendLawBox, crossfadeBox;
+    juce::ToggleButton tightButton { "Tight timing" };
+    juce::TextButton autoAlignButton { "Auto-align" };
+    std::array<juce::ToggleButton, 8> polarityButtons; // per kit mic slot (PH-11)
     juce::Label settingsLabel;
     juce::Label statusLabel;
     juce::String errorText;

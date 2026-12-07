@@ -21,6 +21,7 @@ void Voice::start (const VoiceStart& p) noexcept
     sound = p.sound;
     hit = p.hit;
     pad = p.pad;
+    layer = p.layer;
     note = p.note;
     gated = p.gated;
     direct = p.direct;

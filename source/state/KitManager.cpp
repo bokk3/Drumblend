@@ -3,6 +3,8 @@
 #include "import/SourceScanner.h"
 #include "library/ManifestJson.h"
 
+#include <cmath>
+
 namespace drumblend::state
 {
 namespace
@@ -33,6 +35,12 @@ juce::ValueTree makeDefaultPad (int index)
     p.setProperty (lockedLayer, -1, nullptr);
     p.setProperty (holdMs, 0.0, nullptr);
     p.setProperty (releaseMs, 200.0, nullptr);
+    p.setProperty (blendMode, "linked", nullptr);
+    p.setProperty (blendLaw, "library", nullptr);
+    p.setProperty (polarity, false, nullptr);
+    p.setProperty (tightTiming, false, nullptr);
+    p.setProperty (preRollMs, 1.0, nullptr);
+    p.setProperty (crossfade, 0, nullptr);
     return p;
 }
 
@@ -46,6 +54,39 @@ juce::ValueTree makeDefaultKit()
         kit.appendChild (makeDefaultPad (p), nullptr);
     return kit;
 }
+
+// Copies the source's properties over the destination's (keeping defaults the source lacks) and replaces children.
+void mergeInto (juce::ValueTree destination, const juce::ValueTree& source)
+{
+    for (int i = 0; i < source.getNumProperties(); ++i)
+    {
+        const auto name = source.getPropertyName (i);
+        destination.setProperty (name, source.getProperty (name), nullptr);
+    }
+    destination.removeAllChildren (nullptr);
+    for (const auto& child : source)
+        destination.appendChild (child.createCopy(), nullptr);
+}
+
+juce::String weightsToString (const std::array<float, 8>& raw)
+{
+    juce::StringArray parts;
+    for (const auto w : raw)
+        parts.add (juce::String (w, 6));
+    return parts.joinIntoString (" ");
+}
+
+std::array<float, 8> weightsFromString (const juce::String& text)
+{
+    std::array<float, 8> raw {};
+    const auto parts = juce::StringArray::fromTokens (text, " ", "");
+    for (int i = 0; i < std::min (parts.size(), 8); ++i)
+        raw[static_cast<size_t> (i)] = juce::jlimit (0.0f, 1.0f, parts[i].getFloatValue());
+    return raw;
+}
+
+// Largest custom alignment: the room-mic search range of the import (D-0009). See DECISIONS D-0026.
+constexpr double maxCustomAlignMs = 20.0;
 
 template <typename Enum>
 Enum enumFrom (const juce::var& value, std::initializer_list<std::pair<const char*, Enum>> options, Enum fallback)
@@ -91,7 +132,8 @@ void KitManager::setState (const juce::ValueTree& newKit)
 
     // Start from defaults so missing properties (older states) get sensible values.
     auto merged = makeDefaultKit();
-    merged.copyPropertiesFrom (newKit, nullptr);
+    for (int i = 0; i < newKit.getNumProperties(); ++i)
+        merged.setProperty (newKit.getPropertyName (i), newKit.getProperty (newKit.getPropertyName (i)), nullptr);
     if (const auto slots = newKit.getChildWithName (kitIds::micSlots); slots.isValid())
         merged.getChildWithName (kitIds::micSlots).copyPropertiesAndChildrenFrom (slots, nullptr);
     for (const auto& p : newKit)
@@ -99,7 +141,7 @@ void KitManager::setState (const juce::ValueTree& newKit)
         {
             const auto index = static_cast<int> (p.getProperty (kitIds::index, -1));
             if (juce::isPositiveAndBelow (index, engine::numPads))
-                merged.getChild (index + 1).copyPropertiesFrom (p, nullptr);
+                mergeInto (merged.getChild (index + 1), p);
         }
 
     kit = merged;
@@ -108,6 +150,7 @@ void KitManager::setState (const juce::ValueTree& newKit)
     {
         loaded[static_cast<size_t> (p)] = nullptr;
         status[static_cast<size_t> (p)] = {};
+        covarianceCache[static_cast<size_t> (p)] = {};
         startLoading (p);
     }
     publishSnapshot();
@@ -193,6 +236,9 @@ juce::Result KitManager::assignSound (int pad, const juce::File& libraryRoot, co
         return slots;
 
     auto p = padTree (pad);
+    if (p.getProperty (kitIds::soundId).toString() != soundId ||
+        p.getProperty (kitIds::libraryId).toString() != info->definition.id)
+        p.removeAllChildren (nullptr); // mic and layer settings belong to the previous sound
     p.setProperty (kitIds::libraryRoot, libraryRoot.getFullPathName(), nullptr);
     p.setProperty (kitIds::libraryId, info->definition.id, nullptr);
     p.setProperty (kitIds::soundId, soundId, nullptr);
@@ -209,6 +255,7 @@ void KitManager::clearPad (int pad)
     auto p = padTree (pad);
     for (const auto* id : { &kitIds::libraryRoot, &kitIds::libraryId, &kitIds::soundId, &kitIds::soundName })
         p.removeProperty (*id, nullptr);
+    p.removeAllChildren (nullptr);
     loaded[static_cast<size_t> (pad)] = nullptr;
     status[static_cast<size_t> (pad)] = {};
     ++loadTicket[static_cast<size_t> (pad)];
@@ -230,9 +277,7 @@ void KitManager::startLoading (int pad)
     status[static_cast<size_t> (pad)] = { PadState::loading, p.getProperty (kitIds::soundName).toString(), {} };
     const juce::File root (p.getProperty (kitIds::libraryRoot).toString());
 
-    if (pendingLoads.fetch_add (1) == 0)
-        idle.reset();
-
+    beginJob();
     loader.addJob (
         [this, pad, ticket, root, soundId]
         {
@@ -288,9 +333,20 @@ void KitManager::startLoading (int pad)
                 }
             }
 
-            if (pendingLoads.fetch_sub (1) == 1)
-                idle.signal();
+            endJob();
         });
+}
+
+void KitManager::beginJob()
+{
+    if (pendingLoads.fetch_add (1) == 0)
+        idle.reset();
+}
+
+void KitManager::endJob()
+{
+    if (pendingLoads.fetch_sub (1) == 1)
+        idle.signal();
 }
 
 void KitManager::publishSnapshot()
@@ -324,10 +380,16 @@ void KitManager::publishSnapshot()
                                         { "random", engine::RoundRobinMode::random },
                                         { "off", engine::RoundRobinMode::off } },
                                       engine::RoundRobinMode::cycle);
-        config.alignment = enumFrom (
-            tree.getProperty (kitIds::alignment),
-            { { "library", engine::AlignmentMode::library }, { "asRecorded", engine::AlignmentMode::asRecorded } },
-            engine::AlignmentMode::library);
+        config.alignment = enumFrom (tree.getProperty (kitIds::alignment),
+                                     { { "library", engine::AlignmentMode::library },
+                                       { "asRecorded", engine::AlignmentMode::asRecorded },
+                                       { "custom", engine::AlignmentMode::custom } },
+                                     engine::AlignmentMode::library);
+        config.blendMode = enumFrom (tree.getProperty (kitIds::blendMode),
+                                     { { "linked", engine::BlendMode::linked }, { "free", engine::BlendMode::free } },
+                                     engine::BlendMode::linked);
+        config.tightTiming = static_cast<bool> (tree.getProperty (kitIds::tightTiming, false));
+        config.preRollMs = juce::jlimit (0.0f, 10.0f, static_cast<float> (tree.getProperty (kitIds::preRollMs, 1.0)));
         config.holdMs = juce::jmax (0.0f, static_cast<float> (tree.getProperty (kitIds::holdMs, 0.0)));
         config.releaseMs =
             juce::jlimit (1.0f, 5000.0f, static_cast<float> (tree.getProperty (kitIds::releaseMs, 200.0)));
@@ -341,12 +403,41 @@ void KitManager::publishSnapshot()
         for (size_t m = 0; m < sound->mics.size(); ++m)
             config.micSlot[m] = slotFor (micKey (sound->libraryId, sound->mics[m].id));
 
+        // Blend (§9): law "library" = the library's default (library.json).
+        config.blendLaw =
+            engine::blendLawFromString (tree.getProperty (kitIds::blendLaw).toString(), sound->defaultBlendLaw);
+        for (const auto& child : tree)
+            if (child.hasType (kitIds::layer))
+            {
+                const auto l = static_cast<int> (child.getProperty (kitIds::index, -1));
+                if (juce::isPositiveAndBelow (l, engine::maxLayers) &&
+                    static_cast<bool> (child.getProperty (kitIds::overridden, false)))
+                {
+                    config.layerBlend[static_cast<size_t> (l)].overridden = true;
+                    config.layerBlend[static_cast<size_t> (l)].raw =
+                        weightsFromString (child.getProperty (kitIds::weights).toString());
+                }
+            }
+
+        // Phase (§10): polarity flips, custom offsets, and the covariance Smart needs for this timing (MIX-07).
+        const auto padSign = static_cast<bool> (tree.getProperty (kitIds::polarity, false)) ? -1.0f : 1.0f;
+        const auto offsets = effectiveAlignmentLocked (p);
+        for (size_t m = 0; m < sound->mics.size(); ++m)
+        {
+            const auto node = tree.getChildWithProperty (kitIds::id, sound->mics[m].id);
+            const bool flipped = node.isValid() && static_cast<bool> (node.getProperty (kitIds::flip, false));
+            config.polarity[m] = padSign * (flipped ? -1.0f : 1.0f);
+            config.customAlign[m] = offsets[m];
+        }
+        updateCovariance (p, config);
+
         engine::VelocitySettings velocity;
         velocity.curve = static_cast<float> (tree.getProperty (kitIds::curve, 0.0));
         velocity.fixedVelocity = static_cast<int> (tree.getProperty (kitIds::fixedVelocity, 0));
         velocity.intraLayerDb = static_cast<float> (tree.getProperty (kitIds::intraLayerDb, -1.0));
         velocity.extraRangeDb = static_cast<float> (tree.getProperty (kitIds::extraRangeDb, 0.0));
         velocity.lockedLayer = static_cast<int> (tree.getProperty (kitIds::lockedLayer, -1));
+        velocity.crossfadeWidth = static_cast<int> (tree.getProperty (kitIds::crossfade, 0));
 
         std::vector<std::pair<int, int>> ranges;
         std::vector<float> gains;
@@ -406,5 +497,244 @@ juce::StringArray KitManager::getMicSlotNames() const
 bool KitManager::waitUntilLoaded (int timeoutMs)
 {
     return pendingLoads.load() == 0 || idle.wait (timeoutMs);
+}
+// ---------------------------------------------------------------------------------------------------------------------
+// Sound mics, phase and per-layer blends (M3)
+
+juce::ValueTree KitManager::micNode (int pad, const juce::String& micId, bool create)
+{
+    auto tree = padTree (pad);
+    for (const auto& child : tree)
+        if (child.hasType (kitIds::mic) && child.getProperty (kitIds::id).toString() == micId)
+            return child;
+    if (! create)
+        return {};
+    juce::ValueTree node { kitIds::mic };
+    node.setProperty (kitIds::id, micId, nullptr);
+    tree.appendChild (node, nullptr);
+    return node;
+}
+
+juce::ValueTree KitManager::layerNode (int pad, int layer, bool create)
+{
+    auto tree = padTree (pad);
+    for (const auto& child : tree)
+        if (child.hasType (kitIds::layer) && static_cast<int> (child.getProperty (kitIds::index, -1)) == layer)
+            return child;
+    if (! create)
+        return {};
+    juce::ValueTree node { kitIds::layer };
+    node.setProperty (kitIds::index, layer, nullptr);
+    tree.appendChild (node, nullptr);
+    return node;
+}
+
+std::array<double, engine::maxMicsPerSound> KitManager::effectiveAlignmentLocked (int pad) const
+{
+    std::array<double, engine::maxMicsPerSound> offsets {};
+    const auto& sound = loaded[static_cast<size_t> (pad)];
+    if (sound == nullptr)
+        return offsets;
+
+    const auto tree = padTree (pad);
+    const auto mode = tree.getProperty (kitIds::alignment).toString();
+    const auto rate = sound->layers.empty() || sound->layers.front().rr.empty()
+                          ? 48000.0
+                          : sound->layers.front().rr.front().sampleRate;
+    const auto limit = maxCustomAlignMs * 0.001 * rate;
+
+    for (size_t m = 0; m < std::min (sound->mics.size(), offsets.size()); ++m)
+    {
+        const auto& info = sound->mics[m];
+        if (mode == "asRecorded")
+            offsets[m] = 0.0;
+        else if (mode == "custom")
+        {
+            double value = info.alignSamples;
+            for (const auto& child : tree)
+                if (child.hasType (kitIds::mic) && child.getProperty (kitIds::id).toString() == info.id &&
+                    child.hasProperty (kitIds::align))
+                    value = static_cast<double> (child.getProperty (kitIds::align));
+            offsets[m] = std::isfinite (value) ? juce::jlimit (-limit, limit, value) : 0.0;
+        }
+        else
+            offsets[m] = info.alignSamples;
+    }
+    return offsets;
+}
+
+void KitManager::updateCovariance (int pad, engine::PadConfig& config)
+{
+    auto& cache = covarianceCache[static_cast<size_t> (pad)];
+    const auto* sound = config.sound.get();
+    if (cache.sound != sound)
+    {
+        cache = {};
+        cache.sound = sound;
+    }
+
+    // Only Smart in Linked mode uses the covariance (MIX-08). With the library's timing and no polarity change, the
+    // library's per-layer measurement applies (polarity flips are folded in by the engine).
+    if (sound == nullptr || config.blendMode != engine::BlendMode::linked || config.blendLaw != engine::BlendLaw::smart)
+        return;
+    bool libraryTiming = true;
+    for (size_t m = 0; m < sound->mics.size(); ++m)
+        libraryTiming = libraryTiming && juce::exactlyEqual (config.customAlign[m], sound->mics[m].alignSamples);
+    if (libraryTiming)
+        return;
+
+    juce::StringArray parts;
+    for (size_t m = 0; m < sound->mics.size(); ++m)
+        parts.add (juce::String (config.customAlign[m], 4));
+    const auto key = parts.joinIntoString (" ");
+
+    if (cache.key == key)
+    {
+        config.covariance = cache.covariance;
+        return;
+    }
+    if (cache.covariance.valid)
+        config.covariance = cache.covariance; // the previous measurement stays in use until the new one is ready
+    if (cache.pendingKey == key)
+        return;
+
+    cache.pendingKey = key;
+    beginJob();
+    loader.addJob (
+        [this, pad, key, keep = config.sound, offsets = config.customAlign]
+        {
+            const auto covariance = engine::measureCovariance (*keep, offsets);
+            {
+                std::lock_guard<std::recursive_mutex> guard (lock);
+                auto& c = covarianceCache[static_cast<size_t> (pad)];
+                if (c.sound == keep.get() && c.pendingKey == key)
+                {
+                    c.key = key;
+                    c.pendingKey = {};
+                    c.covariance = covariance;
+                    publishSnapshot();
+                }
+            }
+            endJob();
+        });
+}
+
+std::vector<KitManager::PadMic> KitManager::getPadMics (int pad) const
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    std::vector<PadMic> mics;
+    if (const auto& sound = loaded[static_cast<size_t> (pad)]; sound != nullptr)
+        for (const auto& info : sound->mics)
+            mics.push_back ({ info.id, slotFor (micKey (sound->libraryId, info.id)), info.alignSamples });
+    return mics;
+}
+
+int KitManager::getPadNumLayers (int pad) const
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    const auto& sound = loaded[static_cast<size_t> (pad)];
+    return sound != nullptr ? static_cast<int> (sound->layers.size()) : 0;
+}
+
+juce::String KitManager::getPadCategory (int pad) const
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    const auto& sound = loaded[static_cast<size_t> (pad)];
+    return sound != nullptr ? sound->category : juce::String();
+}
+
+void KitManager::setMicPolarityFlipped (int pad, const juce::String& micId, bool flipped)
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    micNode (pad, micId, true).setProperty (kitIds::flip, flipped, nullptr);
+    publishSnapshot();
+}
+
+bool KitManager::isMicPolarityFlipped (int pad, const juce::String& micId) const
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    for (const auto& child : padTree (pad))
+        if (child.hasType (kitIds::mic) && child.getProperty (kitIds::id).toString() == micId)
+            return static_cast<bool> (child.getProperty (kitIds::flip, false));
+    return false;
+}
+
+void KitManager::setMicAlignment (int pad, const juce::String& micId, double sourceSamples)
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    auto tree = padTree (pad);
+    if (tree.getProperty (kitIds::alignment).toString() != "custom")
+    {
+        // Switching to Custom starts every mic from the offset it has now, so only the edited mic moves.
+        const auto current = effectiveAlignmentLocked (pad);
+        if (const auto& sound = loaded[static_cast<size_t> (pad)]; sound != nullptr)
+            for (size_t m = 0; m < sound->mics.size(); ++m)
+                micNode (pad, sound->mics[m].id, true).setProperty (kitIds::align, current[m], nullptr);
+        tree.setProperty (kitIds::alignment, "custom", nullptr);
+    }
+    micNode (pad, micId, true).setProperty (kitIds::align, sourceSamples, nullptr);
+    publishSnapshot();
+}
+
+std::array<double, engine::maxMicsPerSound> KitManager::getEffectiveAlignment (int pad) const
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    return effectiveAlignmentLocked (pad);
+}
+
+engine::AlignmentAnalysis KitManager::autoAlign (int pad, int layer, engine::AlignBy by)
+{
+    engine::SoundData::Ptr sound;
+    {
+        std::lock_guard<std::recursive_mutex> guard (lock);
+        sound = loaded[static_cast<size_t> (pad)];
+    }
+    if (sound == nullptr)
+        return {};
+
+    const auto analysis = engine::analyseAlignment (*sound, layer, by); // without the lock: may take a moment
+
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    if (loaded[static_cast<size_t> (pad)] != sound)
+        return analysis; // the pad changed meanwhile
+
+    const auto current = effectiveAlignmentLocked (pad);
+    for (size_t m = 0; m < analysis.mics.size(); ++m)
+    {
+        const auto& result = analysis.mics[m];
+        auto node = micNode (pad, sound->mics[m].id, true);
+        node.setProperty (kitIds::align, result.applied ? result.offset : current[m], nullptr);
+        if (result.applied && by == engine::AlignBy::correlation)
+            node.setProperty (kitIds::flip, result.flipPolarity, nullptr);
+    }
+    padTree (pad).setProperty (kitIds::alignment, "custom", nullptr);
+    publishSnapshot();
+    return analysis;
+}
+
+void KitManager::setLayerBlend (int pad, int layer, const std::optional<std::array<float, 8>>& raw)
+{
+    if (! juce::isPositiveAndBelow (layer, engine::maxLayers))
+        return;
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    if (raw.has_value())
+    {
+        auto node = layerNode (pad, layer, true);
+        node.setProperty (kitIds::overridden, true, nullptr);
+        node.setProperty (kitIds::weights, weightsToString (*raw), nullptr);
+    }
+    else if (auto node = layerNode (pad, layer, false); node.isValid())
+        padTree (pad).removeChild (node, nullptr);
+    publishSnapshot();
+}
+
+std::optional<std::array<float, 8>> KitManager::getLayerBlend (int pad, int layer) const
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    for (const auto& child : padTree (pad))
+        if (child.hasType (kitIds::layer) && static_cast<int> (child.getProperty (kitIds::index, -1)) == layer &&
+            static_cast<bool> (child.getProperty (kitIds::overridden, false)))
+            return weightsFromString (child.getProperty (kitIds::weights).toString());
+    return std::nullopt;
 }
 } // namespace drumblend::state

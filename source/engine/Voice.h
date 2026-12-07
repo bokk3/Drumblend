@@ -13,11 +13,12 @@ struct VoiceStart
     const SoundData* sound = nullptr;
     const HitAudio* hit = nullptr;
     int pad = -1;
+    int layer = 0;
     int note = -1;
     double increment = 1.0;                        // source samples per output sample
     double base = 0.0;                             // source position of output sample 0 (start trim + pad start)
     std::array<double, maxMicsPerSound> origin {}; // base + per-mic offsets (corrections, alignment)
-    std::array<float, maxMicsPerSound> gain {};    // velocity x layer x trim x polarity x correction
+    std::array<float, maxMicsPerSound> gain {};    // velocity x layer x trim x library polarity x correction
     std::array<int, maxMicsPerSound> slot {};      // kit mic slot per sound mic (-1 = not routed)
     bool direct = false;                           // every position is an integer at unity speed
     bool gated = false;
@@ -63,7 +64,7 @@ struct GainRamp
     }
 };
 
-// Per pad: the gain ramp of every kit mic slot for the current block.
+// Per pad and layer: the blend gain ramp of every kit mic slot for the current block.
 struct SlotGains
 {
     std::array<const GainRamp*, 8> ramp {};
@@ -76,6 +77,7 @@ public:
     bool isFading() const noexcept { return fading || stage == Stage::release; }
     bool isGated() const noexcept { return gated; }
     int getPad() const noexcept { return pad; }
+    int getLayer() const noexcept { return layer; }
     int getNote() const noexcept { return note; }
     std::uint64_t getAge() const noexcept { return age; }
     float getFadeGain() const noexcept { return fadeGain; }
@@ -107,6 +109,7 @@ private:
     const SoundData* sound = nullptr;
     const HitAudio* hit = nullptr;
     int pad = -1;
+    int layer = 0;
     int note = -1;
     bool gated = false;
     bool direct = false;

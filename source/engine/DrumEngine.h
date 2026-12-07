@@ -63,12 +63,15 @@ private:
     void renderRange (float* outL, float* outR, int numSamples, InterpolationQuality quality) noexcept;
     void handle (const juce::MidiMessage& message) noexcept;
     void noteOn (int pad, int note, int velocity) noexcept;
+    void startVoice (int pad, int note, int layer, float gain) noexcept;
     void noteOff (int note, int channel) noexcept;
     Voice* allocateVoice() noexcept;
-    void updateSlotTargets() noexcept;
+    // Blend gain targets of one (pad, layer) per kit mic slot: blend law, Smart, user polarity, pad level, master.
+    void computeTargets (int pad, int layer, std::array<float, 8>& targets) const noexcept;
+    void snapGains (int pad, int layer) noexcept;
     float parameterValue (std::atomic<float>* p, float fallback) const noexcept;
     void resetRoundRobins (std::uint32_t seed) noexcept;
-    bool padIsSounding (int pad) const noexcept;
+    bool layerIsSounding (int pad, int layer) const noexcept;
 
     SnapshotStore& store;
     EngineParameterRefs parameters;
@@ -81,9 +84,10 @@ private:
     std::vector<float> envelopeScratch, gainScratch;
     std::uint64_t nextAge = 1;
 
-    std::array<std::array<GainRamp, 8>, numPads> slotGain;
+    // Blend gains per (pad, layer, kit mic slot). Only layers with a playing voice are updated; a layer that starts
+    // sounding from silence snaps to its targets (ENG-02), so the result never depends on earlier blocks.
+    std::array<std::array<std::array<GainRamp, 8>, maxLayers>, numPads> blendGain;
     juce::int64 rampSamples = 480;
-    std::array<std::array<float, 8>, numPads> slotTarget {};
 
     std::array<std::array<RoundRobin, maxLayers>, numPads> roundRobin;
     std::uint32_t roundRobinSeed = 0;

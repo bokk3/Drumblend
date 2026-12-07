@@ -18,6 +18,7 @@ struct VelocitySettings
     float intraLayerDb = -1.0f;             // Z (VEL-07); < 0 = sound's inter-layer step (fallback 4 dB)
     float extraRangeDb = 0.0f;              // R (VEL-08)
     int lockedLayer = -1;                   // VEL-06
+    int crossfadeWidth = 0;                 // X, 0-32 velocity steps centred on each boundary (VEL-13); 0 = off
     std::vector<bool> layerEnabled;         // VEL-05; empty = all enabled
     std::vector<std::pair<int, int>> zones; // per layer; empty = library ranges
 };
@@ -30,6 +31,8 @@ struct VelocityMap
     std::array<float, maxLayers> zoneLo {};
     std::array<float, maxLayers> zoneHi {};
     std::array<float, maxLayers> layerGainDb {};
+    std::array<std::int8_t, maxLayers> nextLayer {}; // next enabled layer up (-1 = none), for the crossfade
+    float crossfadeWidth = 0.0f;
     float intraLayerDb = 4.0f;
     float extraRangeDb = 0.0f;
     bool locked = false;
@@ -42,9 +45,14 @@ struct VelocityMap
     {
         int layer = -1;
         float gain = 1.0f;
+        int layer2 = -1; // second layer inside a crossfade zone (VEL-13), else -1
+        float gain2 = 0.0f;
     };
 
     Result map (int velocity) const noexcept;
+
+private:
+    float gainFor (int layerIndex, float shapedVelocity) const noexcept;
 };
 
 // Effective ranges after disabling layers: a disabled layer's range is split at its midpoint between its enabled

@@ -40,11 +40,10 @@ void DrumEngine::prepare (double newSampleRate, int maximumBlockSize, int maxVoi
     gainScratch.assign (static_cast<size_t> (maxBlock), 0.0f);
 
     snapshot = store.acquire();
-    updateSlotTargets();
     rampSamples = static_cast<juce::int64> (gainRampSeconds * sampleRate);
-    for (size_t p = 0; p < slotGain.size(); ++p)
-        for (size_t s = 0; s < 8; ++s)
-            slotGain[p][s].snap (slotTarget[p][s]); // ramps start at the target (ENG-02)
+    for (int p = 0; p < numPads; ++p)
+        for (int l = 0; l < maxLayers; ++l)
+            snapGains (p, l); // ramps start at the target (ENG-02)
 
     roundRobinSeed = snapshot->seed;
     resetRoundRobins (roundRobinSeed);
@@ -52,12 +51,21 @@ void DrumEngine::prepare (double newSampleRate, int maximumBlockSize, int maxVoi
     activeVoiceCount = 0;
 }
 
-bool DrumEngine::padIsSounding (int pad) const noexcept
+bool DrumEngine::layerIsSounding (int pad, int layer) const noexcept
 {
     for (const auto& voice : voices)
-        if (voice.isActive() && voice.getPad() == pad)
+        if (voice.isActive() && voice.getPad() == pad && voice.getLayer() == layer)
             return true;
     return false;
+}
+
+void DrumEngine::snapGains (int pad, int layer) noexcept
+{
+    std::array<float, 8> targets {};
+    computeTargets (pad, layer, targets);
+    auto& ramps = blendGain[static_cast<size_t> (pad)][static_cast<size_t> (layer)];
+    for (size_t s = 0; s < ramps.size(); ++s)
+        ramps[s].snap (targets[s]);
 }
 
 void DrumEngine::releaseResources()
@@ -92,34 +100,44 @@ void DrumEngine::resetRoundRobins (std::uint32_t seed) noexcept
             roundRobin[static_cast<size_t> (p)][static_cast<size_t> (l)].reset (engine::roundRobinSeed (p, l, seed));
 }
 
-void DrumEngine::updateSlotTargets() noexcept
+void DrumEngine::computeTargets (int pad, int layer, std::array<float, 8>& targets) const noexcept
 {
-    // Per pad and kit mic slot: normalised weight (Linked mode, MIX-03) x pad level x master.
-    // Weights are normalised over the mics the pad's sound actually has (LIB-01). Blend laws are M3.
-    const auto master = dbToGain (parameterValue (parameters.masterLevel, 0.0f));
-    for (int p = 0; p < numPads; ++p)
+    targets.fill (0.0f);
+    if (snapshot == nullptr)
+        return;
+    const auto& config = snapshot->pads[static_cast<size_t> (pad)];
+    const auto* sound = config.sound.get();
+    if (sound == nullptr || layer >= static_cast<int> (sound->layers.size()))
+        return;
+
+    // §9.5: raw weights from the pad parameters, or the layer's override (VEL-15), then mode and law.
+    const auto& refs = parameters.pads[static_cast<size_t> (pad)];
+    const auto& layerBlend = config.layerBlend[static_cast<size_t> (layer)];
+    BlendInput input;
+    input.mode = config.blendMode;
+    input.law = config.blendLaw;
+    input.numMics = std::min (static_cast<int> (sound->mics.size()), maxMicsPerSound);
+    for (int m = 0; m < input.numMics; ++m)
     {
-        const auto& pad = snapshot->pads[static_cast<size_t> (p)];
-        auto& targets = slotTarget[static_cast<size_t> (p)];
-        targets.fill (0.0f);
-        if (pad.sound == nullptr)
+        const auto s = config.micSlot[static_cast<size_t> (m)];
+        input.sign[static_cast<size_t> (m)] = config.polarity[static_cast<size_t> (m)];
+        if (s < 0)
             continue;
-
-        const auto& refs = parameters.pads[static_cast<size_t> (p)];
-        float sum = 0.0f;
-        for (const auto s : pad.micSlot)
-            if (s >= 0)
-                sum += std::max (0.0f, parameterValue (refs.micWeight[static_cast<size_t> (s)], s == 0 ? 1.0f : 0.0f));
-        if (sum <= 0.0f)
-            continue;
-
-        const auto level = dbToGain (parameterValue (refs.level, 0.0f)) * master;
-        for (const auto s : pad.micSlot)
-            if (s >= 0)
-                targets[static_cast<size_t> (s)] =
-                    std::max (0.0f, parameterValue (refs.micWeight[static_cast<size_t> (s)], s == 0 ? 1.0f : 0.0f)) /
-                    sum * level;
+        input.available[static_cast<size_t> (m)] = true;
+        input.raw[static_cast<size_t> (m)] =
+            layerBlend.overridden ? layerBlend.raw[static_cast<size_t> (s)]
+                                  : parameterValue (refs.micWeight[static_cast<size_t> (s)], s == 0 ? 1.0f : 0.0f);
     }
+    input.covariance =
+        config.covariance.valid ? &config.covariance : &sound->layers[static_cast<size_t> (layer)].covariance;
+
+    const auto blend = computeBlend (input);
+    const auto level =
+        dbToGain (parameterValue (refs.level, 0.0f)) * dbToGain (parameterValue (parameters.masterLevel, 0.0f));
+    for (int m = 0; m < input.numMics; ++m)
+        if (const auto s = config.micSlot[static_cast<size_t> (m)]; s >= 0)
+            targets[static_cast<size_t> (s)] =
+                blend.amplitude[static_cast<size_t> (m)] * config.polarity[static_cast<size_t> (m)] * level;
 }
 
 void DrumEngine::process (juce::AudioBuffer<float>& output, const juce::MidiBuffer& midi, bool transportPlaying,
@@ -192,24 +210,40 @@ void DrumEngine::renderRange (float* outL, float* outR, int numSamples, Interpol
     while (numSamples > 0)
     {
         const auto n = std::min (numSamples, maxBlock);
-        updateSlotTargets();
 
-        std::array<SlotGains, numPads> gains;
-        for (size_t p = 0; p < gains.size(); ++p)
-            for (size_t s = 0; s < 8; ++s)
-            {
-                slotGain[p][s].setTarget (slotTarget[p][s], rampSamples);
-                gains[p].ramp[s] = &slotGain[p][s];
-            }
+        // Layers with a playing voice, per pad (bit l = layer l).
+        std::array<std::uint32_t, numPads> live {};
+        for (const auto& voice : voices)
+            if (voice.isActive())
+                live[static_cast<size_t> (voice.getPad())] |= 1u << voice.getLayer();
+
+        std::array<float, 8> targets {};
+        for (int p = 0; p < numPads; ++p)
+            for (int l = 0; l < maxLayers; ++l)
+                if ((live[static_cast<size_t> (p)] & (1u << l)) != 0)
+                {
+                    computeTargets (p, l, targets);
+                    auto& ramps = blendGain[static_cast<size_t> (p)][static_cast<size_t> (l)];
+                    for (size_t s = 0; s < ramps.size(); ++s)
+                        ramps[s].setTarget (targets[s], rampSamples);
+                }
 
         for (auto& voice : voices)
             if (voice.isActive())
-                voice.render (outL, outR, n, gains[static_cast<size_t> (voice.getPad())], quality,
-                              envelopeScratch.data(), gainScratch.data());
+            {
+                SlotGains gains;
+                const auto& ramps =
+                    blendGain[static_cast<size_t> (voice.getPad())][static_cast<size_t> (voice.getLayer())];
+                for (size_t s = 0; s < ramps.size(); ++s)
+                    gains.ramp[s] = &ramps[s];
+                voice.render (outL, outR, n, gains, quality, envelopeScratch.data(), gainScratch.data());
+            }
 
-        for (auto& pad : slotGain)
-            for (auto& ramp : pad)
-                ramp.elapsed = std::min (ramp.elapsed + n, ramp.length);
+        for (int p = 0; p < numPads; ++p)
+            for (int l = 0; l < maxLayers; ++l)
+                if ((live[static_cast<size_t> (p)] & (1u << l)) != 0)
+                    for (auto& ramp : blendGain[static_cast<size_t> (p)][static_cast<size_t> (l)])
+                        ramp.elapsed = std::min (ramp.elapsed + n, ramp.length);
 
         outL += n;
         outR += n;
@@ -312,11 +346,16 @@ void DrumEngine::noteOn (int pad, int note, int velocity) noexcept
     if (sound == nullptr)
         return;
 
+    // One layer, or two inside a crossfade zone (VEL-13).
     const auto mapped = config.velocity.map (velocity);
-    if (mapped.layer < 0 || mapped.layer >= static_cast<int> (sound->layers.size()))
-        return;
-    const auto& layer = sound->layers[static_cast<size_t> (mapped.layer)];
-    if (layer.rr.empty())
+    std::array<std::pair<int, float>, 2> parts {};
+    int numParts = 0;
+    for (const auto& [layer, gain] :
+         { std::pair { mapped.layer, mapped.gain }, std::pair { mapped.layer2, mapped.gain2 } })
+        if (layer >= 0 && layer < static_cast<int> (sound->layers.size()) &&
+            ! sound->layers[static_cast<size_t> (layer)].rr.empty() && gain > 0.0f)
+            parts[static_cast<size_t> (numParts++)] = { layer, gain };
+    if (numParts == 0)
         return;
 
     const auto stealSamples = static_cast<int> (stealFadeMs.load() * 0.001 * sampleRate);
@@ -334,30 +373,40 @@ void DrumEngine::noteOn (int pad, int note, int velocity) noexcept
             voice.fadeOut (static_cast<int> (otherConfig.chokeMs * 0.001f * static_cast<float> (sampleRate)));
     }
 
-    // Polyphony per pad (ENG-15): the oldest voice of the pad makes room.
+    // Polyphony per pad (ENG-15): the oldest voices of the pad make room.
     int padVoices = 0;
-    Voice* oldest = nullptr;
-    for (auto& voice : voices)
-        if (voice.isActive() && ! voice.isFading() && voice.getPad() == pad)
-        {
-            ++padVoices;
-            if (oldest == nullptr || voice.getAge() < oldest->getAge())
+    for (const auto& voice : voices)
+        padVoices += (voice.isActive() && ! voice.isFading() && voice.getPad() == pad) ? 1 : 0;
+    while (padVoices + numParts > std::max (1, config.polyphony))
+    {
+        Voice* oldest = nullptr;
+        for (auto& voice : voices)
+            if (voice.isActive() && ! voice.isFading() && voice.getPad() == pad &&
+                (oldest == nullptr || voice.getAge() < oldest->getAge()))
                 oldest = &voice;
-        }
-    if (padVoices >= std::max (1, config.polyphony) && oldest != nullptr)
+        if (oldest == nullptr)
+            break;
         oldest->fadeOut (stealSamples);
+        --padVoices;
+    }
 
-    auto& rrState = roundRobin[static_cast<size_t> (pad)][static_cast<size_t> (mapped.layer)];
+    for (int i = 0; i < numParts; ++i)
+        startVoice (pad, note, parts[static_cast<size_t> (i)].first, parts[static_cast<size_t> (i)].second);
+}
+
+void DrumEngine::startVoice (int pad, int note, int layerIndex, float velocityGain) noexcept
+{
+    const auto& config = snapshot->pads[static_cast<size_t> (pad)];
+    const auto* sound = config.sound.get();
+    const auto& layer = sound->layers[static_cast<size_t> (layerIndex)];
+
+    auto& rrState = roundRobin[static_cast<size_t> (pad)][static_cast<size_t> (layerIndex)];
     const auto take = rrState.next (static_cast<int> (layer.rr.size()), config.roundRobin);
     const auto& hit = layer.rr[static_cast<size_t> (take)];
 
-    // A pad that starts sounding from silence starts at its target gains, not with a fade-in (ENG-02).
-    if (! padIsSounding (pad))
-    {
-        updateSlotTargets();
-        for (size_t s = 0; s < 8; ++s)
-            slotGain[static_cast<size_t> (pad)][s].snap (slotTarget[static_cast<size_t> (pad)][s]);
-    }
+    // A layer that starts sounding from silence starts at its target gains, not with a fade-in (ENG-02).
+    if (! layerIsSounding (pad, layerIndex))
+        snapGains (pad, layerIndex);
 
     auto* voice = allocateVoice();
     if (voice == nullptr)
@@ -370,16 +419,20 @@ void DrumEngine::noteOn (int pad, int note, int velocity) noexcept
     start.sound = sound;
     start.hit = &hit;
     start.pad = pad;
+    start.layer = layerIndex;
     start.note = note;
     start.sampleRate = sampleRate;
     start.increment = hit.sampleRate / sampleRate;
     if (! juce::exactlyEqual (semitones, 0.0f))
         start.increment *= std::pow (2.0, static_cast<double> (semitones) / 12.0);
 
-    // Every offset that is not per mic is applied to the voice (PH-05): pre-roll trim and the pad's Start.
-    start.base = static_cast<double> (hit.startTrim) + parameterValue (refs.start, 0.0f) * 0.001 * hit.sampleRate;
+    // Every offset that is not per mic is applied to the voice (PH-05): where the hit starts (the trimmed pre-roll,
+    // or with Tight timing a fixed pre-roll before the onset, PH-13) plus the pad's Start.
+    const bool tight = config.tightTiming || config.velocity.crossfadeWidth > 0.0f; // VEL-14
+    const auto hitStart = tight ? static_cast<double> (hit.onset) - config.preRollMs * 0.001 * hit.sampleRate
+                                : static_cast<double> (hit.startTrim);
+    start.base = hitStart + parameterValue (refs.start, 0.0f) * 0.001 * hit.sampleRate;
 
-    const bool aligned = config.alignment == AlignmentMode::library;
     bool allInteger = juce::exactlyEqual (start.increment, 1.0);
     for (size_t m = 0; m < maxMicsPerSound; ++m)
     {
@@ -391,8 +444,15 @@ void DrumEngine::noteOn (int pad, int note, int velocity) noexcept
         }
         const auto& info = sound->mics[m];
         const auto& mic = hit.mics[m];
-        start.origin[m] = start.base + mic.correctionOffset + (aligned ? info.alignSamples : 0.0);
-        start.gain[m] = mapped.gain * info.trimGain * static_cast<float> (info.polarity) * mic.correctionGain;
+
+        double align = 0.0; // PH-07..10: a positive offset advances a mic that heard the hit later
+        if (config.alignment == AlignmentMode::library)
+            align = info.alignSamples;
+        else if (config.alignment == AlignmentMode::custom)
+            align = config.customAlign[m];
+
+        start.origin[m] = start.base + mic.correctionOffset + align;
+        start.gain[m] = velocityGain * info.trimGain * static_cast<float> (info.polarity) * mic.correctionGain;
         allInteger = allInteger && (! mic.present || isInteger (start.origin[m]));
     }
     start.direct = allInteger;

@@ -10,6 +10,13 @@
 // publishing; replaced as a whole by the message thread on every edit.
 namespace drumblend::engine
 {
+// Per-layer blend override (VEL-15, MIX-09). Raw weights per kit mic slot, like the pad parameters.
+struct LayerBlend
+{
+    bool overridden = false;
+    std::array<float, 8> raw {};
+};
+
 struct PadConfig
 {
     SoundData::Ptr sound; // nullptr = empty pad
@@ -19,6 +26,20 @@ struct PadConfig
     RoundRobinMode roundRobin = RoundRobinMode::cycle;
     TriggerMode trigger = TriggerMode::oneShot;
     AlignmentMode alignment = AlignmentMode::library;
+    std::array<double, maxMicsPerSound> customAlign {}; // PH-09, source samples per sound mic (Custom mode)
+
+    BlendMode blendMode = BlendMode::linked;
+    BlendLaw blendLaw = BlendLaw::smart;
+    std::array<LayerBlend, maxLayers> layerBlend {};
+    // User polarity per sound mic, +1 / -1, including the pad's own polarity switch (PH-11). Applied through the
+    // blend gain ramps, so toggling it during playback crossfades instead of clicking.
+    std::array<float, maxMicsPerSound> polarity { 1, 1, 1, 1, 1, 1, 1, 1 };
+    // Covariance for Smart when the timing differs from the library's (MIX-07): measured from the sound's audio,
+    // used for every layer. Invalid = use the library's per-layer covariance.
+    MicCovariance covariance;
+
+    bool tightTiming = false; // PH-13 (forced on while the layer crossfade is on, VEL-14)
+    float preRollMs = 1.0f;
     int polyphony = 8;
     int chokeGroup = 0;
     bool selfChoke = false;

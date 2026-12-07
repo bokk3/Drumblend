@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/Blend.h"
 #include "engine/EngineTypes.h"
 #include "library/LibraryModel.h"
 
@@ -34,6 +35,7 @@ struct HitAudio
     std::array<MicAudio, maxMicsPerSound> mics; // index = sound mic index
     double sampleRate = 48000.0;
     juce::int64 startTrim = 0;
+    juce::int64 onset = 0; // reference mic onset in file samples (PH-13)
     juce::int64 endFade = 0;
     juce::int64 length = 0; // longest mic
 };
@@ -44,6 +46,7 @@ struct LayerAudio
     int velLo = 1;
     int velHi = 127;
     float gainDb = 0.0f;
+    MicCovariance covariance; // library measurement for this layer (LIB-06); invalid = none
     std::vector<HitAudio> rr;
 };
 
@@ -66,6 +69,8 @@ public:
     juce::String category;
     std::vector<MicInfo> mics; // sound mic order
     std::vector<LayerAudio> layers;
+    int referenceMic = 0; // sound mic index of the library's reference mic
+    BlendLaw defaultBlendLaw = BlendLaw::smart;
     bool asRecordedAvailable = true;
     float interLayerStepDb = 0.0f;
     int recommendedPolyphony = 8;
@@ -83,6 +88,9 @@ public:
 juce::Result loadSound (const juce::File& libraryRoot, const library::LibraryDefinition& library,
                         const library::SoundDefinition& definition, juce::AudioFormatManager& formats,
                         SoundData::Ptr& result, const std::atomic<bool>* cancel = nullptr);
+
+// "linear" | "equalPower" | "compromise" | "smart" (library.json defaultBlendLaw, kit state).
+BlendLaw blendLawFromString (const juce::String& text, BlendLaw fallback);
 
 // Resolves a manifest path: absolute paths as they are, others relative to the library root.
 juce::File resolveLibraryPath (const juce::File& libraryRoot, const juce::String& path);

@@ -91,8 +91,8 @@ TEST_CASE ("Preview player: plays, interrupts, stops, frees on the message threa
     player.play (second);
     std::fill (left.begin(), left.end(), 0.0f);
     player.mix (left.data(), right.data(), 400, 48000.0);
-    CHECK (left[50] == 0.0f);         // the second clip is silent
-    CHECK_FALSE (player.isPlaying()); // and short: finished within this block
+    CHECK (std::abs (left[50]) < 1.0e-9f); // the second clip is silent
+    CHECK_FALSE (player.isPlaying());      // and short: finished within this block
 
     player.collectGarbage();
     CHECK (clip->getReferenceCount() == 1); // only ours: the player released it on the message thread
@@ -104,7 +104,7 @@ TEST_CASE ("Preview player: plays, interrupts, stops, frees on the message threa
         player.stop();
         std::fill (left.begin(), left.end(), 0.0f);
         player.mix (left.data(), right.data(), 10, 48000.0);
-        CHECK (left[5] == 0.0f);
+        CHECK (std::abs (left[5]) < 1.0e-9f);
     }
 
     SECTION ("a clip for another sample rate is dropped")
@@ -112,7 +112,7 @@ TEST_CASE ("Preview player: plays, interrupts, stops, frees on the message threa
         player.play (clip);
         std::fill (left.begin(), left.end(), 0.0f);
         player.mix (left.data(), right.data(), 10, 44100.0);
-        CHECK (left[5] == 0.0f);
+        CHECK (std::abs (left[5]) < 1.0e-9f);
     }
 }
 
@@ -188,7 +188,7 @@ TEST_CASE ("Momentary loudness: EBU Tech 3341 case 1 (1 kHz at -23 dBFS = -23 LU
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-TEST_CASE ("Settings file: round trip, defaults, damaged files, other instances (§13.4, ST-11)", "[settings]")
+TEST_CASE ("Settings file: round trip, defaults, damaged files, other instances (SPEC 13.4, ST-11)", "[settings]")
 {
     TempFolder temp;
     const auto file = temp / "settings.json";

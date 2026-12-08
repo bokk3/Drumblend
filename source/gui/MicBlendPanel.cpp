@@ -1,10 +1,13 @@
 #include "gui/MicBlendPanel.h"
 
+#include "PluginProcessor.h"
 #include "engine/Blend.h"
 #include "gui/BlendPadMath.h"
+#include "gui/Dialogs.h"
 #include "gui/Theme.h"
 #include "state/BlendCommands.h"
 #include "state/Parameters.h"
+#include "state/Presets.h"
 
 namespace drumblend
 {
@@ -395,6 +398,33 @@ void MicBlendPanel::showBlendMenu()
                       if (context.blendClipboard.has_value())
                           state::blend::setEditWeights (parameters, kit, pad, layer, *context.blendClipboard);
                   });
+    // Blend presets (ST-05): the pad's blend with its layer overrides, matched by mic.
+    menu.addSeparator();
+    menu.addItem (strings::menuSaveBlend,
+                  [this, pad]
+                  {
+                      dialogs::askForPresetFile (
+                          this, strings::saveBlendTitle, state::presets::folder (state::presets::Kind::blend),
+                          state::presets::extension (state::presets::Kind::blend), context.padName (pad),
+                          [this, pad] (const juce::File& file)
+                          {
+                              state::presets::save (state::presets::makeBlend (context.parameters, context.kit, pad,
+                                                                               file.getFileNameWithoutExtension()),
+                                                    file);
+                          });
+                  });
+    juce::PopupMenu blends;
+    for (const auto& file : state::presets::list (state::presets::Kind::blend))
+        blends.addItem (file.getFileNameWithoutExtension(),
+                        [this, pad, file]
+                        {
+                            const auto result = context.processor.loadBlendPreset (file, pad);
+                            if (result.failed() && context.showMessage != nullptr)
+                                context.showMessage (result.getErrorMessage());
+                        });
+    if (blends.getNumItems() > 0)
+        menu.addSubMenu (strings::menuLoadBlend, blends);
+
     if (layer >= 0)
     {
         menu.addSeparator();

@@ -1,6 +1,7 @@
 #include "gui/PadGrid.h"
 
 #include "PluginProcessor.h"
+#include "gui/Dialogs.h"
 #include "gui/Strings.h"
 #include "gui/Theme.h"
 #include "state/BlendCommands.h"
@@ -152,7 +153,58 @@ private:
         menu.addItem (strings::menuPastePad, context.padClipboard.isValid(), false,
                       [this] { context.kit.pastePad (pad, context.padClipboard); });
         menu.addItem (strings::menuClearPad, [this] { context.kit.clearPad (pad); });
+
+        // MIDI (ENG-20, ENG-23).
+        menu.addSeparator();
+        menu.addItem (strings::menuLearnNote, [this] { context.processor.learnPadNote (pad); });
+        menu.addItem (strings::menuNotes, [this] { editNotes(); });
+
+        // Relink (LIB-12).
+        if (status.state == state::PadState::missing || status.state == state::PadState::error)
+        {
+            menu.addSeparator();
+            menu.addItem (strings::menuLocateLibrary, [this] { locateLibrary(); });
+        }
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this));
+    }
+
+    void editNotes()
+    {
+        juce::StringArray notes;
+        for (const auto n : context.kit.getPadNotes (pad))
+            notes.add (juce::String (n));
+        dialogs::askForText (
+            this, strings::notesTitle, strings::notesPrompt, { strings::notesField, strings::channelField },
+            { notes.joinIntoString (" "), context.kit.getPadProperty (pad, state::kitIds::midiChannel).toString() },
+            [safe = juce::Component::SafePointer<PadButton> (this)] (const juce::StringArray& values)
+            {
+                if (safe == nullptr)
+                    return;
+                juce::Array<int> numbers;
+                for (const auto& token : juce::StringArray::fromTokens (values[0], " ,;", ""))
+                    if (token.containsOnly ("0123456789"))
+                        numbers.add (token.getIntValue());
+                safe->context.kit.setPadNotes (safe->pad, numbers);
+                safe->context.kit.setPadProperty (safe->pad, state::kitIds::midiChannel,
+                                                  juce::jlimit (0, 16, values[1].getIntValue()));
+            });
+    }
+
+    void locateLibrary()
+    {
+        chooser = std::make_unique<juce::FileChooser> (strings::tipLocateLibrary,
+                                                       juce::File (context.processor.getLastLibraryFolder()));
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                              [safe = juce::Component::SafePointer<PadButton> (this)] (const juce::FileChooser& fc)
+                              {
+                                  if (safe == nullptr || ! fc.getResult().isDirectory())
+                                      return;
+                                  // The folder joins the known libraries; every missing pad is looked for again.
+                                  safe->context.settings.update (
+                                      [path = fc.getResult().getFullPathName()] (state::SettingsData& d)
+                                      { d.libraryFolders.addIfNotAlreadyThere (path); });
+                                  safe->context.kit.retryMissing();
+                              });
     }
 
     void rename()
@@ -176,6 +228,7 @@ private:
 
     EditorContext& context;
     const int pad;
+    std::unique_ptr<juce::FileChooser> chooser;
     juce::String name, note;
     state::PadStatus status;
     juce::Colour colour;

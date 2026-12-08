@@ -95,6 +95,9 @@ set(DRUMBLEND_CORE_SOURCES
     source/state/BlendCommands.cpp
     source/state/Settings.cpp
     source/state/PreviewService.cpp
+    source/state/Migration.cpp
+    source/state/UndoHistory.cpp
+    source/state/Presets.cpp
     source/engine/Blend.cpp
     source/engine/PhaseAnalysis.cpp
     source/engine/SoundData.cpp
@@ -119,7 +122,8 @@ set(DRUMBLEND_CORE_SOURCES
     source/gui/MixerView.cpp
     source/gui/AlignView.cpp
     source/gui/BrowserView.cpp
-    source/gui/SettingsPanel.cpp)
+    source/gui/SettingsPanel.cpp
+    source/gui/Dialogs.cpp)
 
 add_library(drumblend_core INTERFACE)
 target_sources(drumblend_core INTERFACE ${DRUMBLEND_CORE_SOURCES})
@@ -209,11 +213,13 @@ if(DRUMBLEND_BUILD_TESTS)
         tests/MixerTests.cpp
         tests/GuiTests.cpp
         tests/PreviewTests.cpp
+        tests/StateTests.cpp
         tests/AllocationCounter.cpp)
 
     juce_add_console_app(DrumBlendTests PRODUCT_NAME "DrumBlendTests")
     target_sources(DrumBlendTests PRIVATE ${DRUMBLEND_TEST_SOURCES})
-    target_compile_definitions(DrumBlendTests PRIVATE ${DRUMBLEND_JUCE_DEFINITIONS})
+    target_compile_definitions(DrumBlendTests PRIVATE ${DRUMBLEND_JUCE_DEFINITIONS}
+        DRUMBLEND_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     target_link_libraries(DrumBlendTests
         PRIVATE
             drumblend_core

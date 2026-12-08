@@ -313,4 +313,52 @@ inline constexpr const char* tooltips = "Show tooltips";
 inline constexpr const char* about = "About";
 inline constexpr const char* licences = "Built with JUCE (juce.com). Licence information ships with the installer.";
 inline constexpr const char* restartNote = "applies when the host restarts audio";
+
+// Presets, undo (M6)
+inline constexpr const char* previousKit = "<";
+inline constexpr const char* nextKit = ">";
+inline constexpr const char* tipPreviousKit = "Previous kit";
+inline constexpr const char* tipNextKit = "Next kit";
+inline constexpr const char* tipPresetMenu =
+    "Kits: starter kits, your kits, save, mixes. * = changed since loading or saving";
+inline constexpr const char* save = "Save";
+inline constexpr const char* tipSave = "Save the kit (asks for a name the first time)";
+inline constexpr const char* undo = "Undo";
+inline constexpr const char* redo = "Redo";
+inline constexpr const char* tipUndo = "Undo the last change";
+inline constexpr const char* tipRedo = "Redo";
+inline constexpr const char* menuStarterKits = "Starter kits";
+inline constexpr const char* menuYourKits = "Your kits";
+inline constexpr const char* menuNoKits = "(none saved yet)";
+inline constexpr const char* menuSaveKitAs = "Save kit as...";
+inline constexpr const char* menuAutoFill = "Fill empty pads from the library";
+inline constexpr const char* menuMixes = "Mixes";
+inline constexpr const char* menuSaveMixAs = "Save mix as...";
+inline constexpr const char* menuShowPresets = "Show presets folder";
+inline constexpr const char* saveKitTitle = "Save kit";
+inline constexpr const char* saveMixTitle = "Save mix";
+inline constexpr const char* saveBlendTitle = "Save blend";
+inline constexpr const char* namePrompt = "Name";
+inline constexpr const char* replaceTitle = "Replace preset?";
+inline constexpr const char* replacePrompt = "A preset with this name already exists. Replace it?";
+inline constexpr const char* replace = "Replace";
+inline constexpr const char* autoFillNoLibrary = "Open a library in the Browser first.";
+inline constexpr const char* autoFillDone = " pads filled from ";
+inline constexpr const char* menuSaveBlend = "Save blend...";
+inline constexpr const char* menuLoadBlend = "Load blend";
+
+// MIDI learn, notes, relink (M6)
+inline constexpr const char* menuMidiLearn = "MIDI learn";
+inline constexpr const char* menuStopLearn = "Stop MIDI learn";
+inline constexpr const char* menuForgetCc = "Forget MIDI CC ";
+inline constexpr const char* statusLearningCc = "MIDI learn: move a knob or fader on your controller";
+inline constexpr const char* statusLearningNote = "MIDI learn: play the note for ";
+inline constexpr const char* menuLearnNote = "MIDI learn note";
+inline constexpr const char* menuNotes = "Notes and channel...";
+inline constexpr const char* notesTitle = "Notes and channel";
+inline constexpr const char* notesPrompt = "Up to 4 MIDI note numbers (e.g. 38 40) and the channel (0 = any)";
+inline constexpr const char* notesField = "Notes";
+inline constexpr const char* channelField = "Channel";
+inline constexpr const char* menuLocateLibrary = "Locate library...";
+inline constexpr const char* tipLocateLibrary = "Point to the folder of a moved or re-imported library";
 } // namespace drumblend::strings

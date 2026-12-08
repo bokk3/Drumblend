@@ -2,7 +2,9 @@
 
 #include "BuildInfo.h"
 #include "PluginProcessor.h"
+#include "gui/Dialogs.h"
 #include "gui/Theme.h"
+#include "state/Presets.h"
 
 namespace drumblend
 {
@@ -86,8 +88,208 @@ Header::Header (EditorContext& c)
     masterMeter.setHorizontal (true);
     addAndMakeVisible (masterMeter);
 
+    previousButton.setTooltip (strings::tipPreviousKit);
+    nextButton.setTooltip (strings::tipNextKit);
+    presetButton.setTooltip (strings::tipPresetMenu);
+    presetButton.setTitle (strings::tipPresetMenu);
+    saveButton.setTooltip (strings::tipSave);
+    undoButton.setTooltip (strings::tipUndo);
+    redoButton.setTooltip (strings::tipRedo);
+    previousButton.onClick = [this] { stepPreset (-1); };
+    nextButton.onClick = [this] { stepPreset (1); };
+    presetButton.onClick = [this] { showPresetMenu(); };
+    saveButton.onClick = [this] { save(); };
+    undoButton.onClick = [this] { context.processor.getHistory().undo(); };
+    redoButton.onClick = [this] { context.processor.getHistory().redo(); };
+    previousButton.setConnectedEdges (juce::Button::ConnectedOnRight);
+    presetButton.setConnectedEdges (juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnRight);
+    nextButton.setConnectedEdges (juce::Button::ConnectedOnLeft);
+    undoButton.setConnectedEdges (juce::Button::ConnectedOnRight);
+    redoButton.setConnectedEdges (juce::Button::ConnectedOnLeft);
+    for (auto* b : { &previousButton, &nextButton, &presetButton, &saveButton, &undoButton, &redoButton })
+        addAndMakeVisible (*b);
+    refreshPresetBar();
+
     context.addListener (this);
     setView (View::kit);
+}
+
+void Header::refreshPresetBar()
+{
+    auto& processor = context.processor;
+    const auto text = processor.getPresetName() + (processor.isPresetModified() ? " *" : "");
+    if (text != presetButton.getButtonText())
+        presetButton.setButtonText (text);
+    auto& history = processor.getHistory();
+    undoButton.setEnabled (history.canUndo());
+    redoButton.setEnabled (history.canRedo());
+    undoButton.setTooltip (history.canUndo() && history.getUndoDescription().isNotEmpty()
+                               ? juce::String (strings::undo) + " " + history.getUndoDescription()
+                               : juce::String (strings::tipUndo));
+}
+
+namespace
+{
+// Starter kits first, then the saved kits: what prev / next step through.
+struct KitEntry
+{
+    int starter = -1;
+    juce::File file;
+};
+
+std::vector<KitEntry> kitEntries()
+{
+    std::vector<KitEntry> entries;
+    for (int i = 0; i < state::presets::starterKitNames().size(); ++i)
+        entries.push_back ({ i, {} });
+    for (const auto& f : state::presets::list (state::presets::Kind::kit))
+        entries.push_back ({ -1, f });
+    return entries;
+}
+} // namespace
+
+void Header::stepPreset (int direction)
+{
+    auto& processor = context.processor;
+    const auto entries = kitEntries();
+    const auto current = processor.getPresetFile();
+    const auto name = processor.getPresetName();
+    int index = -1;
+    for (size_t i = 0; i < entries.size(); ++i)
+        if ((entries[i].starter < 0 && entries[i].file == current) ||
+            (entries[i].starter >= 0 && current == juce::File() &&
+             state::presets::starterKitNames()[entries[i].starter] == name))
+            index = static_cast<int> (i);
+    const auto count = static_cast<int> (entries.size());
+    const auto next = ((index < 0 ? (direction > 0 ? -1 : 0) : index) + direction + count) % count;
+    const auto& entry = entries[static_cast<size_t> (next)];
+    if (entry.starter >= 0)
+        processor.loadStarterKit (entry.starter);
+    else if (const auto result = processor.loadKitPreset (entry.file); result.failed() && onMessage != nullptr)
+        onMessage (result.getErrorMessage());
+    refreshPresetBar();
+}
+
+void Header::save()
+{
+    auto& processor = context.processor;
+    const auto file = processor.getPresetFile();
+    if (file.existsAsFile() && file.isAChildOf (state::presets::folder (state::presets::Kind::kit)))
+    {
+        if (const auto result = processor.saveKitPreset (file); result.failed() && onMessage != nullptr)
+            onMessage (result.getErrorMessage());
+        refreshPresetBar();
+    }
+    else
+        saveAs();
+}
+
+void Header::saveAs()
+{
+    auto& processor = context.processor;
+    dialogs::askForPresetFile (this, strings::saveKitTitle, state::presets::folder (state::presets::Kind::kit),
+                               state::presets::extension (state::presets::Kind::kit), processor.getPresetName(),
+                               [this, safe = juce::Component::SafePointer<Header> (this)] (const juce::File& file)
+                               {
+                                   if (safe == nullptr)
+                                       return;
+                                   if (const auto result = context.processor.saveKitPreset (file);
+                                       result.failed() && onMessage != nullptr)
+                                       onMessage (result.getErrorMessage());
+                                   refreshPresetBar();
+                               });
+}
+
+void Header::showPresetMenu()
+{
+    auto& processor = context.processor;
+    juce::PopupMenu menu;
+
+    juce::PopupMenu starters;
+    const auto starterNames = state::presets::starterKitNames();
+    for (int i = 0; i < starterNames.size(); ++i)
+        starters.addItem (starterNames[i],
+                          [this, i]
+                          {
+                              context.processor.loadStarterKit (i);
+                              refreshPresetBar();
+                          });
+    menu.addSubMenu (strings::menuStarterKits, starters);
+
+    // Saved kits, by folder (ST-06).
+    const auto kitFolder = state::presets::folder (state::presets::Kind::kit);
+    std::map<juce::String, juce::PopupMenu> subfolders;
+    juce::PopupMenu yours;
+    for (const auto& file : state::presets::list (state::presets::Kind::kit))
+    {
+        auto action = [this, file]
+        {
+            if (const auto result = context.processor.loadKitPreset (file); result.failed() && onMessage != nullptr)
+                onMessage (result.getErrorMessage());
+            refreshPresetBar();
+        };
+        const auto ticked = file == processor.getPresetFile();
+        const auto relative = file.getParentDirectory().getRelativePathFrom (kitFolder);
+        if (file.getParentDirectory() == kitFolder)
+            yours.addItem (file.getFileNameWithoutExtension(), true, ticked, action);
+        else
+            subfolders[relative].addItem (file.getFileNameWithoutExtension(), true, ticked, action);
+    }
+    for (auto& [folderName, sub] : subfolders)
+        yours.addSubMenu (folderName, sub);
+    if (yours.getNumItems() == 0)
+        yours.addItem (strings::menuNoKits, false, false, [] {});
+    menu.addSubMenu (strings::menuYourKits, yours);
+    menu.addSeparator();
+    menu.addItem (strings::menuSaveKitAs, [this] { saveAs(); });
+    menu.addItem (strings::menuAutoFill,
+                  [this]
+                  {
+                      state::LibraryInfo library;
+                      const juce::File folder (context.processor.getLastLibraryFolder());
+                      if (folder == juce::File() || ! context.kit.getLibrary (folder, library))
+                      {
+                          if (onMessage != nullptr)
+                              onMessage (strings::autoFillNoLibrary);
+                          return;
+                      }
+                      const auto filled = state::presets::autoFill (context.kit, library);
+                      if (onMessage != nullptr)
+                          onMessage (juce::String (filled) + strings::autoFillDone + library.definition.name);
+                  });
+
+    // Mixes (ST-05).
+    juce::PopupMenu mixes;
+    mixes.addItem (strings::menuSaveMixAs,
+                   [this]
+                   {
+                       dialogs::askForPresetFile (
+                           this, strings::saveMixTitle, state::presets::folder (state::presets::Kind::mix),
+                           state::presets::extension (state::presets::Kind::mix), {},
+                           [this] (const juce::File& file)
+                           {
+                               auto& p = context.processor;
+                               state::presets::save (state::presets::makeMix (p.getParameterState(), p.getKit(),
+                                                                              file.getFileNameWithoutExtension()),
+                                                     file);
+                           });
+                   });
+    const auto mixFiles = state::presets::list (state::presets::Kind::mix);
+    if (! mixFiles.isEmpty())
+        mixes.addSeparator();
+    for (const auto& file : mixFiles)
+        mixes.addItem (file.getFileNameWithoutExtension(),
+                       [this, file]
+                       {
+                           if (const auto result = context.processor.loadMixPreset (file);
+                               result.failed() && onMessage != nullptr)
+                               onMessage (result.getErrorMessage());
+                       });
+    menu.addSubMenu (strings::menuMixes, mixes);
+    menu.addSeparator();
+    menu.addItem (strings::menuShowPresets,
+                  [] { state::presets::folder (state::presets::Kind::kit).getParentDirectory().startAsProcess(); });
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presetButton));
 }
 
 Header::~Header()
@@ -103,6 +305,8 @@ void Header::setView (View view)
 void Header::frame()
 {
     masterMeter.refresh();
+    if (frameCounter % 5 == 0)
+        refreshPresetBar();
     if (++frameCounter % 15 != 0) // the numbers change four times a second
         return;
     auto& processor = context.processor;
@@ -125,27 +329,44 @@ void Header::paint (juce::Graphics& g)
     // Logo placeholder until branding (SPEC Q11).
     g.setColour (theme::accent);
     g.fillRoundedRectangle (16.0f, 20.0f, 22.0f, 22.0f, 5.0f);
-    g.setColour (theme::textPrimary);
-    g.setFont (theme::font (theme::textTitle, true));
-    g.drawText (build::productName, 46, 0, 200, getHeight(), juce::Justification::centredLeft);
+    if (getWidth() >= 1200)
+    {
+        g.setColour (theme::textPrimary);
+        g.setFont (theme::font (theme::textTitle, true));
+        g.drawText (build::productName, 46, 0, 150, getHeight(), juce::Justification::centredLeft);
+    }
 }
 
 void Header::resized()
 {
     auto area = getLocalBounds().reduced (12, 0);
-    area.removeFromLeft (200);
     settingsButton->setBounds (area.removeFromRight (36).withSizeKeepingCentre (32, 32));
     area.removeFromRight (12);
+    auto stats = area.removeFromRight (std::min (240, std::max (200, area.getWidth() - 960)));
+    area.removeFromRight (12);
 
-    auto stats = area.removeFromRight (240);
+    // Logo (name only when there is room), preset bar, tabs.
+    area.removeFromLeft (getWidth() >= 1200 ? 190 : 40);
+    const auto barWidth = std::min (380, area.getWidth() / 2);
+    auto bar = area.removeFromLeft (barWidth).withSizeKeepingCentre (barWidth, 28);
+    previousButton.setBounds (bar.removeFromLeft (26));
+    redoButton.setBounds (bar.removeFromRight (46));
+    undoButton.setBounds (bar.removeFromRight (46));
+    bar.removeFromRight (6);
+    saveButton.setBounds (bar.removeFromRight (48));
+    bar.removeFromRight (6);
+    nextButton.setBounds (bar.removeFromRight (26));
+    presetButton.setBounds (bar);
+    area.removeFromLeft (12);
+
     auto statsTop = stats.removeFromTop (getHeight() / 2).withTrimmedTop (8);
     auto statsBottom = stats.withTrimmedBottom (8);
     masterMeter.setBounds (statsBottom.removeFromRight (90).withSizeKeepingCentre (90, 12));
-    ramLabel.setBounds (statsTop.removeFromRight (80));
-    voicesLabel.setBounds (statsTop.removeFromRight (90));
+    ramLabel.setBounds (statsTop.removeFromRight (statsTop.getWidth() / 3));
+    voicesLabel.setBounds (statsTop.removeFromRight (statsTop.getWidth() / 2 + 10));
     cpuLabel.setBounds (statsTop);
 
-    auto tabArea = area.withSizeKeepingCentre (std::min (area.getWidth(), 4 * 96), 30);
+    auto tabArea = area.withSizeKeepingCentre (std::min (area.getWidth(), 4 * 88), 30);
     const auto w = tabArea.getWidth() / 4;
     for (auto& tab : tabs)
         tab.setBounds (tabArea.removeFromLeft (w));
@@ -181,15 +402,31 @@ void StatusBar::updateStatus()
     if (loading >= 0)
         parts.add (juce::String (strings::statusLoading) + " " + context.padName (loading));
     parts.add (juce::String (strings::statusWarnings) + ": " + juce::String (problems));
+    if (const auto resolved = context.kit.getResolveMessage(); resolved.isNotEmpty())
+        parts.add (resolved); // LIB-18: pads matched by name or fingerprint, reported once
     status = parts.joinIntoString (juce::String::fromUTF8 (" \xc2\xb7 "));
+    repaint();
+}
+
+void StatusBar::showMessage (const juce::String& text)
+{
+    message = text;
+    messageUntil = juce::Time::getMillisecondCounterHiRes() + 6000.0;
     repaint();
 }
 
 void StatusBar::frame()
 {
-    // GUI-07: the status bar mirrors the hovered control's help text.
+    // MIDI learn in progress, a recent message, or (GUI-07) the hovered control's help text.
     juce::String text;
-    if (auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse())
+    auto& processor = context.processor;
+    if (processor.getLearningParameter() >= 0)
+        text = strings::statusLearningCc;
+    else if (const auto pad = processor.getLearningPad(); pad >= 0)
+        text = strings::statusLearningNote + context.padName (pad);
+    else if (juce::Time::getMillisecondCounterHiRes() < messageUntil)
+        text = message;
+    else if (auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse())
         for (auto* comp = under; comp != nullptr; comp = comp->getParentComponent())
             if (auto* client = dynamic_cast<juce::TooltipClient*> (comp))
                 if (text = client->getTooltip(); text.isNotEmpty())

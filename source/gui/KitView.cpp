@@ -420,7 +420,9 @@ void KitView::resized()
     blendPanel.setBounds (blendArea);
 
     // Centre: map and velocity settings.
-    velocityBox = area.removeFromBottom (96);
+    // Narrow windows: the three velocity boxes go on a second row.
+    const auto twoRows = area.getWidth() < 440;
+    velocityBox = area.removeFromBottom (twoRows ? 140 : 96);
     area.removeFromBottom (10);
     mapBox = area;
     {
@@ -432,6 +434,7 @@ void KitView::resized()
     }
     {
         auto v = velocityBox.reduced (8, 6);
+        auto boxRow = twoRows ? v.removeFromBottom (40) : juce::Rectangle<int>();
         auto curveArea = v.removeFromLeft (110);
         fixedButton.setBounds (curveArea.removeFromBottom (20).reduced (16, 0));
         curveArea.removeFromBottom (2);
@@ -440,8 +443,8 @@ void KitView::resized()
         dynKnob->setBounds (v.removeFromLeft (50).withTrimmedBottom (20));
         rangeKnob->setBounds (v.removeFromLeft (50).withTrimmedBottom (20));
         v.removeFromLeft (8);
-        crossfadeWarning.setBounds (v.removeFromBottom (20));
-        auto boxes = v.withSizeKeepingCentre (v.getWidth(), 38);
+        crossfadeWarning.setBounds (twoRows ? v.withSizeKeepingCentre (v.getWidth(), 20) : v.removeFromBottom (20));
+        auto boxes = twoRows ? boxRow : v.withSizeKeepingCentre (v.getWidth(), 38);
         const auto w3 = boxes.getWidth() / 3;
         placeChoice (lockBox, boxes.removeFromLeft (w3).reduced (3, 0));
         placeChoice (rrBox, boxes.removeFromLeft (w3).reduced (3, 0));

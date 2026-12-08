@@ -57,7 +57,33 @@ juce::ValueTree makeDefaultKit()
     kit.appendChild (juce::ValueTree { kitIds::micSlots }, nullptr);
     for (int p = 0; p < engine::numPads; ++p)
         kit.appendChild (makeDefaultPad (p), nullptr);
+    kit.appendChild (juce::ValueTree { kitIds::midiLearn }, nullptr);
     return kit;
+}
+
+juce::String soundKey (const juce::ValueTree& pad)
+{
+    return pad.getProperty (kitIds::libraryRoot).toString() + "|" + pad.getProperty (kitIds::libraryId).toString() +
+           "|" + pad.getProperty (kitIds::soundId).toString();
+}
+
+// LIB-18: SHA-256 of the reference mic's file of the loudest layer, RR 1 (from the sound manifest; no audio read).
+juce::String fingerprintOf (const library::SoundDefinition& sound, const juce::String& referenceMic)
+{
+    const library::LayerDefinition* loudest = nullptr;
+    for (const auto& layer : sound.layers)
+        if (! layer.rr.empty() && (loudest == nullptr || layer.velHi > loudest->velHi))
+            loudest = &layer;
+    if (loudest == nullptr)
+        return {};
+    const auto& hit = loudest->rr.front();
+    auto mic = hit.files.find (referenceMic);
+    if (mic == hit.files.end())
+        mic = hit.files.begin();
+    if (mic == hit.files.end())
+        return {};
+    const auto fp = hit.fingerprints.find (mic->second);
+    return fp != hit.fingerprints.end() ? fp->second.sha256 : juce::String();
 }
 
 // Copies the source's properties over the destination's (keeping defaults the source lacks) and replaces children.
@@ -155,7 +181,12 @@ void KitManager::resetToDefault()
     setState (makeDefaultKit());
 }
 
-void KitManager::setState (const juce::ValueTree& newKit)
+juce::ValueTree KitManager::makeDefaultKitTree()
+{
+    return makeDefaultKit();
+}
+
+void KitManager::setState (const juce::ValueTree& newKit, bool isNewKit)
 {
     std::lock_guard<std::recursive_mutex> guard (lock);
     if (! newKit.hasType (kitIds::kit))
@@ -174,15 +205,34 @@ void KitManager::setState (const juce::ValueTree& newKit)
             if (juce::isPositiveAndBelow (index, engine::numPads))
                 mergeInto (merged.getChild (index + 1), p);
         }
+    if (const auto learn = newKit.getChildWithName (kitIds::midiLearn); learn.isValid())
+        merged.getChildWithName (kitIds::midiLearn).copyPropertiesAndChildrenFrom (learn, nullptr);
 
+    const auto previous = kit;
     kit = merged;
     kit.setProperty (kitIds::resetRoundRobinOnPlay, resetRoundRobinSetting.load(), nullptr);
-    ++loadGeneration; // VEL-11: a kit load resets round robins
+    if (isNewKit)
+    {
+        ++loadGeneration; // VEL-11: a kit load resets round robins
+        resolveMessage = {};
+        resolvedCounts.clear();
+    }
     for (int p = 0; p < engine::numPads; ++p)
     {
-        loaded[static_cast<size_t> (p)] = nullptr;
-        status[static_cast<size_t> (p)] = {};
-        covarianceCache[static_cast<size_t> (p)] = {};
+        // Only pads whose sound changed (or that are missing) load again; the others keep their audio.
+        const auto i = static_cast<size_t> (p);
+        const auto before = previous.getChild (p + 1);
+        const auto sameSound = soundKey (before) == soundKey (padTree (p));
+        if (sameSound) // a restored snapshot may lack the portable reference the loader filled in (LIB-18)
+            for (const auto* id : { &kitIds::libraryName, &kitIds::fingerprint })
+                if (! padTree (p).hasProperty (*id) && before.hasProperty (*id))
+                    padTree (p).setProperty (*id, before.getProperty (*id), nullptr);
+        const auto state = status[i].state;
+        if (sameSound && (state == PadState::ready || state == PadState::loading || state == PadState::empty))
+            continue;
+        loaded[i] = nullptr;
+        status[i] = {};
+        covarianceCache[i] = {};
         startLoading (p);
     }
     publishSnapshot();
@@ -283,6 +333,7 @@ juce::Result KitManager::assignSound (int pad, const juce::File& libraryRoot, co
 
     startLoading (pad);
     publishSnapshot();
+    userEdit();
     return juce::Result::ok();
 }
 
@@ -297,6 +348,7 @@ void KitManager::clearPad (int pad)
     status[static_cast<size_t> (pad)] = {};
     ++loadTicket[static_cast<size_t> (pad)];
     publishSnapshot();
+    userEdit();
 }
 
 void KitManager::startLoading (int pad)
@@ -312,28 +364,57 @@ void KitManager::startLoading (int pad)
     }
 
     status[static_cast<size_t> (pad)] = { PadState::loading, p.getProperty (kitIds::soundName).toString(), {} };
-    const juce::File root (p.getProperty (kitIds::libraryRoot).toString());
+    const juce::File storedRoot (p.getProperty (kitIds::libraryRoot).toString());
+    const auto libraryId = p.getProperty (kitIds::libraryId).toString();
+    const auto libraryName = p.getProperty (kitIds::libraryName).toString();
+    const auto storedFingerprint = p.getProperty (kitIds::fingerprint).toString();
 
     beginJob();
     loader.addJob (
-        [this, pad, ticket, root, soundId]
+        [this, pad, ticket, storedRoot, soundId, libraryId, libraryName, storedFingerprint]
         {
             engine::SoundData::Ptr sound;
             juce::Result result = juce::Result::ok();
             library::LibraryDefinition libraryDefinition;
             library::SoundDefinition definition;
+            auto root = storedRoot;
             {
                 std::lock_guard<std::recursive_mutex> guard (lock);
-                const auto* info = cachedLibrary (root);
+                // LIB-18: the stored folder, else the same library ID, name + sound ID, or fingerprint elsewhere.
+                const auto resolved = resolveSound (storedRoot, libraryId, libraryName, soundId, storedFingerprint);
+                if (resolved.has_value() && loadTicket[static_cast<size_t> (pad)] == ticket &&
+                    (resolved->root != storedRoot || resolved->libraryId != libraryId || resolved->soundId != soundId))
+                {
+                    auto tree = padTree (pad);
+                    tree.setProperty (kitIds::libraryRoot, resolved->root.getFullPathName(), nullptr);
+                    tree.setProperty (kitIds::libraryId, resolved->libraryId, nullptr);
+                    tree.setProperty (kitIds::soundId, resolved->soundId, nullptr);
+                    if (resolved->libraryId != libraryId)
+                    {
+                        remapMicSlots (libraryId, resolved->libraryId);
+                        const auto* info = cachedLibrary (resolved->root);
+                        const auto name = info != nullptr ? info->definition.name : resolved->libraryId;
+                        resolvedCounts[name]++;
+                        juce::StringArray parts;
+                        for (const auto& [n, count] : resolvedCounts)
+                            parts.add (juce::String (count) + (count == 1 ? " pad was" : " pads were") +
+                                       " matched to library '" + n + "'");
+                        resolveMessage = parts.joinIntoString ("; ");
+                    }
+                }
+                if (resolved.has_value())
+                    root = resolved->root;
+                const auto* info = resolved.has_value() ? cachedLibrary (root) : nullptr;
                 if (info == nullptr)
-                    result = juce::Result::fail ("Library not found: " + root.getFullPathName());
+                    result = juce::Result::fail ("Library not found: " + storedRoot.getFullPathName());
                 else
                 {
+                    const auto resolvedId = resolved->soundId; // may differ from the stored ID (LIB-18)
                     libraryDefinition = info->definition;
                     const auto entry = std::find_if (info->index.sounds.begin(), info->index.sounds.end(),
-                                                     [&] (const library::IndexEntry& e) { return e.id == soundId; });
+                                                     [&] (const library::IndexEntry& e) { return e.id == resolvedId; });
                     if (entry == info->index.sounds.end())
-                        result = juce::Result::fail ("Sound " + soundId + " not found");
+                        result = juce::Result::fail ("Sound " + resolvedId + " not found");
                     else
                         result = library::manifest::readFile (root.getChildFile (entry->manifestPath), definition);
                 }
@@ -356,6 +437,11 @@ void KitManager::startLoading (int pad)
                         loaded[static_cast<size_t> (pad)] = sound;
                         s.state = PadState::ready;
                         s.message = {};
+                        // Portable reference (LIB-18), kept up to date for the next session.
+                        auto tree = padTree (pad);
+                        tree.setProperty (kitIds::libraryName, libraryDefinition.name, nullptr);
+                        if (const auto fp = fingerprintOf (definition, libraryDefinition.referenceMic); fp.isNotEmpty())
+                            tree.setProperty (kitIds::fingerprint, fp, nullptr);
                         // The library's recommendations become the pad's defaults when the pad has none yet.
                         if (sound->recommendedChokeGroup > 0 &&
                             static_cast<int> (padTree (pad).getProperty (kitIds::chokeGroup)) == 0)
@@ -363,7 +449,8 @@ void KitManager::startLoading (int pad)
                     }
                     else
                     {
-                        s.state = root.isDirectory() ? PadState::error : PadState::missing;
+                        s.state =
+                            root.getChildFile ("library.json").existsAsFile() ? PadState::error : PadState::missing;
                         s.message = result.getErrorMessage();
                     }
                     publishSnapshot();
@@ -525,6 +612,7 @@ void KitManager::setPadProperty (int pad, const juce::Identifier& property, cons
         return;
     padTree (pad).setProperty (property, value, nullptr);
     publishSnapshot();
+    userEdit();
 }
 
 juce::var KitManager::getPadProperty (int pad, const juce::Identifier& property) const
@@ -730,6 +818,7 @@ void KitManager::setMicPolarityFlipped (int pad, const juce::String& micId, bool
     std::lock_guard<std::recursive_mutex> guard (lock);
     micNode (pad, micId, true).setProperty (kitIds::flip, flipped, nullptr);
     publishSnapshot();
+    userEdit();
 }
 
 bool KitManager::isMicPolarityFlipped (int pad, const juce::String& micId) const
@@ -756,6 +845,7 @@ void KitManager::setMicAlignment (int pad, const juce::String& micId, double sou
     }
     micNode (pad, micId, true).setProperty (kitIds::align, sourceSamples, nullptr);
     publishSnapshot();
+    userEdit();
 }
 
 std::array<double, engine::maxMicsPerSound> KitManager::getEffectiveAlignment (int pad) const
@@ -792,6 +882,7 @@ engine::AlignmentAnalysis KitManager::autoAlign (int pad, int layer, engine::Ali
     }
     padTree (pad).setProperty (kitIds::alignment, "custom", nullptr);
     publishSnapshot();
+    userEdit();
     return analysis;
 }
 
@@ -809,6 +900,7 @@ void KitManager::setLayerBlend (int pad, int layer, const std::optional<std::arr
     else if (auto node = layerNode (pad, layer, false); node.isValid())
         padTree (pad).removeChild (node, nullptr);
     publishSnapshot();
+    userEdit();
 }
 
 std::optional<std::array<float, 8>> KitManager::getLayerBlend (int pad, int layer) const
@@ -956,6 +1048,7 @@ void KitManager::pastePad (int pad, const juce::ValueTree& source)
     covarianceCache[static_cast<size_t> (pad)] = {};
     startLoading (pad);
     publishSnapshot();
+    userEdit();
 }
 
 void KitManager::setResetRoundRobinOnPlay (bool reset)
@@ -1002,5 +1095,195 @@ engine::SoundData::Ptr KitManager::loadSound (const juce::File& root, const juce
     if (engine::loadSound (root, libraryDefinition, definition, formats, sound).failed())
         return nullptr;
     return sound;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// M6: portable references and relink (LIB-12, LIB-18), MIDI learn (ENG-23), user-edit notification (ST-10)
+
+void KitManager::userEdit()
+{
+    if (onUserEdit != nullptr)
+        onUserEdit();
+}
+
+juce::ValueTree KitManager::midiLearnTree() const
+{
+    auto tree = kit.getChildWithName (kitIds::midiLearn);
+    if (! tree.isValid())
+    {
+        tree = juce::ValueTree { kitIds::midiLearn };
+        juce::ValueTree (kit).appendChild (tree, nullptr);
+    }
+    return tree;
+}
+
+void KitManager::setKnownLibraryFolders (const juce::StringArray& folders)
+{
+    {
+        std::lock_guard<std::recursive_mutex> guard (lock);
+        if (folders == knownFolders)
+            return;
+        knownFolders = folders;
+    }
+    retryMissing();
+}
+
+void KitManager::retryMissing()
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    bool any = false;
+    for (int p = 0; p < engine::numPads; ++p)
+    {
+        const auto state = status[static_cast<size_t> (p)].state;
+        if (state == PadState::missing || state == PadState::error)
+        {
+            libraries.erase (padTree (p).getProperty (kitIds::libraryRoot).toString()); // read the folder again
+            startLoading (p);
+            any = true;
+        }
+    }
+    if (any)
+        publishSnapshot();
+}
+
+juce::String KitManager::getResolveMessage() const
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    return resolveMessage;
+}
+
+const std::map<juce::String, juce::String>& KitManager::fingerprintIndex (const juce::File& root)
+{
+    const auto key = root.getFullPathName();
+    if (const auto it = fingerprints.find (key); it != fingerprints.end())
+        return it->second;
+    auto& index = fingerprints[key];
+    if (const auto* info = cachedLibrary (root))
+        for (const auto& entry : info->index.sounds)
+        {
+            library::SoundDefinition definition;
+            if (library::manifest::readFile (root.getChildFile (entry.manifestPath), definition).wasOk())
+                if (const auto fp = fingerprintOf (definition, info->definition.referenceMic); fp.isNotEmpty())
+                    index[fp] = entry.id;
+        }
+    return index;
+}
+
+std::optional<KitManager::Resolved> KitManager::resolveSound (const juce::File& root, const juce::String& libraryId,
+                                                              const juce::String& libraryName,
+                                                              const juce::String& soundId,
+                                                              const juce::String& fingerprint)
+{
+    auto hasSound = [] (const LibraryInfo& info, const juce::String& id)
+    {
+        return std::any_of (info.index.sounds.begin(), info.index.sounds.end(),
+                            [&] (const library::IndexEntry& e) { return e.id == id; });
+    };
+
+    // 1. The stored folder, if it still holds this library (or the kit predates library IDs).
+    if (const auto* info = cachedLibrary (root);
+        info != nullptr && (libraryId.isEmpty() || info->definition.id == libraryId) && hasSound (*info, soundId))
+        return Resolved { root, info->definition.id, soundId };
+
+    juce::Array<juce::File> candidates { root };
+    for (const auto& folder : knownFolders)
+        if (juce::File f (folder); ! candidates.contains (f))
+            candidates.add (f);
+
+    // 2. The same library ID in another folder (a moved library; another machine, LIB-09).
+    for (const auto& folder : candidates)
+        if (const auto* info = cachedLibrary (folder);
+            info != nullptr && libraryId.isNotEmpty() && info->definition.id == libraryId && hasSound (*info, soundId))
+            return Resolved { folder, info->definition.id, soundId };
+
+    // 3. The same library name and sound ID (the recordings imported again, LIB-18).
+    for (const auto& folder : candidates)
+        if (const auto* info = cachedLibrary (folder); info != nullptr && libraryName.isNotEmpty() &&
+                                                       info->definition.name == libraryName &&
+                                                       hasSound (*info, soundId))
+            return Resolved { folder, info->definition.id, soundId };
+
+    // 4. The same audio fingerprint in any known library.
+    if (fingerprint.isNotEmpty())
+        for (const auto& folder : candidates)
+        {
+            const auto& index = fingerprintIndex (folder);
+            if (const auto it = index.find (fingerprint); it != index.end())
+                if (const auto* info = cachedLibrary (folder))
+                    return Resolved { folder, info->definition.id, it->second };
+        }
+    return std::nullopt;
+}
+
+void KitManager::remapMicSlots (const juce::String& fromLibrary, const juce::String& toLibrary)
+{
+    if (fromLibrary.isEmpty() || fromLibrary == toLibrary)
+        return;
+    for (auto slot : kit.getChildWithName (kitIds::micSlots))
+    {
+        const auto key = slot.getProperty (kitIds::key).toString();
+        if (! key.startsWith (fromLibrary + ":"))
+            continue;
+        const auto newKey = toLibrary + ":" + key.fromFirstOccurrenceOf (":", false, false);
+        if (slotFor (newKey) < 0)
+            slot.setProperty (kitIds::key, newKey, nullptr);
+    }
+}
+
+std::vector<KitManager::CcMapping> KitManager::getCcMappings() const
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    std::vector<CcMapping> result;
+    for (const auto& node : kit.getChildWithName (kitIds::midiLearn))
+        if (node.hasType (kitIds::cc))
+            result.push_back ({ juce::jlimit (0, 127, static_cast<int> (node.getProperty (kitIds::ccNumber, 0))),
+                                juce::jlimit (0, 16, static_cast<int> (node.getProperty (kitIds::midiChannel, 0))),
+                                node.getProperty (kitIds::parameter).toString() });
+    return result;
+}
+
+void KitManager::setCcMapping (int ccNumber, int channel, const juce::String& parameterId)
+{
+    {
+        std::lock_guard<std::recursive_mutex> guard (lock);
+        auto tree = midiLearnTree();
+        for (int i = tree.getNumChildren(); --i >= 0;)
+        {
+            const auto node = tree.getChild (i);
+            if (node.getProperty (kitIds::parameter).toString() == parameterId ||
+                (static_cast<int> (node.getProperty (kitIds::ccNumber, -1)) == ccNumber &&
+                 static_cast<int> (node.getProperty (kitIds::midiChannel, 0)) == channel))
+                tree.removeChild (i, nullptr);
+        }
+        juce::ValueTree node { kitIds::cc };
+        node.setProperty (kitIds::ccNumber, juce::jlimit (0, 127, ccNumber), nullptr);
+        node.setProperty (kitIds::midiChannel, juce::jlimit (0, 16, channel), nullptr);
+        node.setProperty (kitIds::parameter, parameterId, nullptr);
+        tree.appendChild (node, nullptr);
+        publishSnapshot();
+    }
+    userEdit();
+}
+
+void KitManager::removeCcMapping (const juce::String& parameterId)
+{
+    {
+        std::lock_guard<std::recursive_mutex> guard (lock);
+        auto tree = midiLearnTree();
+        for (int i = tree.getNumChildren(); --i >= 0;)
+            if (tree.getChild (i).getProperty (kitIds::parameter).toString() == parameterId)
+                tree.removeChild (i, nullptr);
+        publishSnapshot();
+    }
+    userEdit();
+}
+
+void KitManager::setPadNotes (int pad, const juce::Array<int>& notes)
+{
+    juce::StringArray parts;
+    for (int i = 0; i < std::min (notes.size(), engine::maxNotesPerPad); ++i)
+        if (juce::isPositiveAndBelow (notes[i], 128))
+            parts.addIfNotAlreadyThere (juce::String (notes[i]));
+    setPadProperty (pad, kitIds::notes, parts.joinIntoString (" "));
 }
 } // namespace drumblend::state

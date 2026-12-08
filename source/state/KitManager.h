@@ -44,10 +44,36 @@ public:
     explicit KitManager (engine::SnapshotStore& snapshotStore);
     ~KitManager() override;
 
-    // Kit state (part of the plug-in state).
+    // Kit state (part of the plug-in state). setState() reloads only pads whose sound changed; newKit = true (a kit
+    // load: host state, preset) also resets the round robins (VEL-11), false is a restore (undo/redo).
     juce::ValueTree getState() const;
-    void setState (const juce::ValueTree& kit);
+    void setState (const juce::ValueTree& kit, bool newKit = true);
     void resetToDefault();
+    static juce::ValueTree makeDefaultKitTree();
+
+    // Called after every user edit through this API (on the calling thread), never for loads or restores: undo (ST-10).
+    std::function<void()> onUserEdit;
+
+    // Portable sound references (LIB-18) and relink (LIB-12): libraries are looked for in these folders (the
+    // per-machine list) when a pad's stored folder is missing or holds another library. Missing pads retry when the
+    // list changes.
+    void setKnownLibraryFolders (const juce::StringArray& folders);
+    void retryMissing();
+    // "3 pads were matched to library 'Studio A'" after pads were resolved by name or fingerprint; empty otherwise.
+    juce::String getResolveMessage() const;
+
+    // MIDI learn (ENG-23): CC -> parameter (ID), stored in the kit. channel 0 = any.
+    struct CcMapping
+    {
+        int cc = -1;
+        int channel = 0;
+        juce::String parameterId;
+    };
+    std::vector<CcMapping> getCcMappings() const;
+    void setCcMapping (int cc, int channel,
+                       const juce::String& parameterId); // replaces mappings of that CC or parameter
+    void removeCcMapping (const juce::String& parameterId);
+    void setPadNotes (int pad, const juce::Array<int>& notes); // up to 4 notes (ENG-20)
 
     // Libraries.
     juce::Result openLibrary (const juce::File& root, LibraryInfo& info);
@@ -145,6 +171,18 @@ private:
     void timerCallback() override { collectGarbage(); }
 
     juce::ValueTree padTree (int pad) const;
+    juce::ValueTree midiLearnTree() const;
+    void userEdit();
+    struct Resolved
+    {
+        juce::File root;
+        juce::String libraryId, soundId;
+    };
+    std::optional<Resolved> resolveSound (const juce::File& root, const juce::String& libraryId,
+                                          const juce::String& libraryName, const juce::String& soundId,
+                                          const juce::String& fingerprint);
+    const std::map<juce::String, juce::String>& fingerprintIndex (const juce::File& root);
+    void remapMicSlots (const juce::String& fromLibrary, const juce::String& toLibrary);
     void startLoading (int pad);
     void publishSnapshot();
     juce::Result assignMicSlots (const library::LibraryDefinition& library, const juce::StringArray& mics);
@@ -164,6 +202,10 @@ private:
     std::array<PadStatus, engine::numPads> status;
     std::array<std::uint64_t, engine::numPads> loadTicket {};
     std::map<juce::String, LibraryInfo> libraries;
+    std::map<juce::String, std::map<juce::String, juce::String>> fingerprints; // library root -> fingerprint -> sound
+    juce::StringArray knownFolders;
+    juce::String resolveMessage;
+    std::map<juce::String, int> resolvedCounts; // library name -> pads matched by name or fingerprint
     std::uint32_t loadGeneration = 0;
 
     // MIX-07: covariance measured for the pad's current timing, computed in the background.
@@ -232,6 +274,12 @@ const juce::Identifier zones { "zones" };                   // VEL-04 custom zon
 const juce::Identifier disabledLayers { "disabledLayers" }; // VEL-05 "0 3 ..."
 const juce::Identifier velMin { "velMin" };                 // VEL-01 vMin
 const juce::Identifier velMax { "velMax" };                 // VEL-01 vMax
+const juce::Identifier libraryName { "libraryName" };       // LIB-18 portable reference
+const juce::Identifier fingerprint { "fingerprint" };       // LIB-18: SHA-256 of the reference mic, loudest layer, RR 1
+const juce::Identifier midiLearn { "MidiLearn" };           // ENG-23: <Cc cc channel param/>
+const juce::Identifier cc { "Cc" };
+const juce::Identifier ccNumber { "cc" };
+const juce::Identifier parameter { "param" };
 // Pad children: <Mic id flip align/> per sound mic, <Layer index override weights/> per layer.
 const juce::Identifier mic { "Mic" };
 const juce::Identifier id { "id" };

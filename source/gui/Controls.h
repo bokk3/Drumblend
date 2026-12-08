@@ -6,6 +6,15 @@
 // accessibility (GUI-06), bound either to an automatable parameter or to anything else (kit state, blend shares).
 namespace drumblend
 {
+// Implemented by the editor: extra context-menu items for a control bound to an automatable parameter (MIDI learn,
+// ENG-23). Controls find it among their parents.
+class ControlMenuHost
+{
+public:
+    virtual ~ControlMenuHost() = default;
+    virtual void addParameterMenuItems (juce::PopupMenu& menu, int parameterIndex) = 0;
+};
+
 class ValueSource
 {
 public:
@@ -19,8 +28,9 @@ public:
     virtual float getDefault() const = 0;
     virtual juce::String toText (float value) const = 0;
     virtual float fromText (const juce::String& text) const { return text.getFloatValue(); }
-    virtual float getWheelStep() const { return 0.0f; } // in units; 0 = 1 % of the travel per notch
-    virtual bool isBipolar() const { return false; }    // filled from the centre (pan)
+    virtual float getWheelStep() const { return 0.0f; }  // in units; 0 = 1 % of the travel per notch
+    virtual bool isBipolar() const { return false; }     // filled from the centre (pan)
+    virtual int getParameterIndex() const { return -1; } // automatable parameter behind it, -1 = none
 
     std::function<void()> onChange; // the value changed from outside (automation, other views)
 };
@@ -51,6 +61,7 @@ public:
     }
     float getWheelStep() const override { return wheelStep; }
     bool isBipolar() const override { return bipolar; }
+    int getParameterIndex() const override { return parameter.getParameterIndex(); }
 
 private:
     juce::RangedAudioParameter& parameter;
@@ -182,9 +193,11 @@ public:
     std::function<void()> onAltClick;
 
     void clicked (const juce::ModifierKeys& modifiers) override;
+    void mouseDown (const juce::MouseEvent&) override; // right-click: MIDI learn menu
 
 private:
     std::unique_ptr<juce::ButtonParameterAttachment> attachment;
+    juce::RangedAudioParameter* bound = nullptr;
 };
 
 // A combo box over a fixed list of choices whose value lives elsewhere (kit state): refresh() re-reads it.

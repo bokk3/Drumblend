@@ -26,6 +26,17 @@ Manual host test log (SPEC §17.3). One row per run. Result: ✅ pass · ⚠️ 
 6. Change the buffer size and sample rate during playback; bounce/export right after opening the project (no missing hits, ST-09).
 7. Save, close, reopen: the pads reload their sounds and settings.
 
+## M6 state & workflow test
+
+Part of the M6 Definition of Done (§19): host checklist items 5, 9 and 10 (§17.3).
+
+1. **(5) Save, quit, reopen**, in Logic and in FL Studio: set up two or three pads with layer overrides, a custom alignment, a polarity flip, routing to an aux, changed velocity ranges, a MIDI-learned CC and a resized editor. Save the project, quit the DAW, reopen: everything is as it was, and it sounds the same (bounce before and after: identical).
+2. **(9) Move a project between Windows and macOS** (FL Studio): import the same recordings on both machines (or copy the library folder), add the library in the Browser on the second machine, open the project there. Every pad resolves; the status bar says how many pads were matched by name if the library ID differs.
+3. **(10) Missing library → relink**: rename the library folder, reopen the project. Pads show "missing", every other setting is kept. Right-click a missing pad → *Locate library…* → the renamed folder: all pads load.
+4. **Presets**: load the GM starter kit, *Fill empty pads from the library*, save as a kit, change something (the name gets a *), save, switch kits with < and >. Save and load a mix and a blend (Mic Blend panel → Blend…).
+5. **Undo/redo**: undo a fader drag (one step for the whole drag), a blend change, a sound swap and a kit load; redo them. Note whether Ctrl/Cmd+Z reaches the plug-in in each host.
+6. **MIDI learn**: right-click a fader → MIDI learn → move a controller knob: the fader follows, and the host records automation. Right-click a pad → MIDI learn note → hit a pad on the controller. Save and reopen: the mappings are still there.
+
 ## M5 GUI test
 
 Part of the M5 Definition of Done (§19): clickable end to end in the hosts, editor performance in a real window.

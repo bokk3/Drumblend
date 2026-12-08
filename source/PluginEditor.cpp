@@ -19,6 +19,11 @@ DrumBlendEditor::DrumBlendEditor (DrumBlendProcessor& processorToEdit)
     context = std::make_unique<EditorContext> (processorToEdit);
     context->showView = [this] (View v) { showView (v); };
     context->showSettings = [this] { showSettings (true); };
+    context->showMessage = [this] (const juce::String& text)
+    {
+        if (statusBar != nullptr)
+            statusBar->showMessage (text);
+    };
 
     header = std::make_unique<Header> (*context);
     statusBar = std::make_unique<StatusBar> (*context);
@@ -29,6 +34,7 @@ DrumBlendEditor::DrumBlendEditor (DrumBlendProcessor& processorToEdit)
     settingsPanel = std::make_unique<SettingsPanel> (*context);
 
     header->onViewSelected = [this] (View v) { showView (v); };
+    header->onMessage = [this] (const juce::String& text) { statusBar->showMessage (text); };
     header->onSettings = [this] { showSettings (! settingsPanel->isVisible()); };
     settingsPanel->onClose = [this] { showSettings (false); };
     settingsPanel->onScaleChanged = [this] (float s) { setWindowScale (s); };
@@ -124,6 +130,29 @@ void DrumBlendEditor::updateTooltips()
         tooltipWindow.reset();
     if (tooltipWindow != nullptr)
         tooltipWindow->setLookAndFeel (&lookAndFeel);
+}
+
+bool DrumBlendEditor::keyPressed (const juce::KeyPress& key)
+{
+    auto& history = drumBlendProcessor.getHistory();
+    if (key == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0))
+        return history.undo() || true;
+    if (key == juce::KeyPress ('z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0) ||
+        key == juce::KeyPress ('y', juce::ModifierKeys::commandModifier, 0))
+        return history.redo() || true;
+    return false;
+}
+
+void DrumBlendEditor::addParameterMenuItems (juce::PopupMenu& menu, int parameterIndex)
+{
+    auto& audio = drumBlendProcessor;
+    const auto learning = audio.getLearningParameter() == parameterIndex;
+    menu.addItem (learning ? strings::menuStopLearn : strings::menuMidiLearn,
+                  [&audio, parameterIndex, learning] { audio.learnParameter (learning ? -1 : parameterIndex); });
+    if (const auto cc = audio.getCcForParameter (parameterIndex); cc >= 0)
+        if (auto* parameter = dynamic_cast<juce::RangedAudioParameter*> (audio.getParameters()[parameterIndex]))
+            menu.addItem (strings::menuForgetCc + juce::String (cc),
+                          [&audio, id = parameter->getParameterID()] { audio.getKit().removeCcMapping (id); });
 }
 
 void DrumBlendEditor::paint (juce::Graphics& g)

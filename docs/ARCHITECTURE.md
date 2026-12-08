@@ -1,6 +1,6 @@
 # Architecture
 
-How the code is organised today (M0–M5). The target architecture for the engine, mixer and GUI is in `SPEC.md` §7–§15.
+How the code is organised today (M0–M6). The target architecture for the engine, mixer and GUI is in `SPEC.md` §7–§15.
 
 ## Build targets
 
@@ -27,6 +27,9 @@ drumblend-import (console app) ──► drumblend_library
 | `PluginProcessor` | Buses (stereo main + 15 stereo aux, disabled by default), owns the snapshot store, `KitManager` and `DrumEngine`. `processBlock` reads the transport, waits for pending loads in offline renders (ST-09) and hands the engine the channels of every bus the host has enabled. State: `DrumBlendState` → `Parameters` + `Kit` + `Editor` |
 | `state/Parameters` | The 313 automatable parameters of SPEC Appendix A. IDs, order and version hint 1 are frozen (P-6). Includes the fader taper (D-0004) |
 | `state/KitManager` | The kit on the non-audio side (below) |
+| `state/Migration` | Schema upgrades of project state and kit presets, step by step (ST-04, D-0046) |
+| `state/UndoHistory` | Undo/redo of user edits: snapshots of kit + parameters at the end of each gesture or kit edit (ST-10, D-0048) |
+| `state/Presets` | Kit, mix and blend presets, starter kits, auto-fill (ST-05, D-0049) |
 | `state/Settings` | Per-machine settings file (§13.4, D-0038), shared by all instances; the processor applies it to the engine and kit |
 | `state/PreviewService` + `engine/Preview` | Previews rendered in the background through a private engine, played on Main at −6 dB (D-0041) |
 | `PluginEditor` | The editor (below) |
@@ -171,6 +174,7 @@ Design rules:
 | `BlendTests` | Blend laws, Linked normalisation, Smart gain against hand-computed values, Free mode, the MIX-05 drag rule, velocity-layer crossfade gains |
 | `PhaseTests` | M3 render tests: T-NULL-2, T-POL-1, polarity flip during playback, T-ALIGN-1/2 (hand-made fixture libraries with band-limited pulses), T-SMART-1 (demo kit and a partly decorrelated close/overhead/room fixture), MIX-07 covariance, auto-align, Tight timing, layer overrides, blend commands, crossfade, M3 kit state |
 | `MixerTests` | M4: pan laws, balance, mute/solo truth table, pan/width/balance renders (mono and stereo mics), mic VCA, mute/solo renders and their 5 ms fades (T-CLICK-1), T-MULTI-1, master on Main only, mono Main, block-size invariance with aux routing, meters and ballistics, T-RT-1 for the mixer |
+| `StateTests` | M6: T-STATE-1/2/3, T-MIG-1/2 (with `fixtures/state-v1.xml`), undo/redo (steps, automation is no step, 100-step limit, no reloads), kit/mix/blend presets, starter kits and auto-fill, the modified mark, MIDI learn (CC and note, applied in the same block, saved), moved / re-imported / renamed libraries (LIB-12, LIB-18) |
 | `GuiTests` | M5: blend pad geometry (corners, edge midpoints, centre, round trips), text contrast, editor open time and every view, size and scale presets, the minimum size, accessible titles and tooltips on every control, shared selection and arrow keys, mixer controls (typed values, wheel, exclusive solo, rack = Mic Blend panel), Velocity × Mic map model, curve, Browser (filter, load, drag description, keep blend off), Align view (offsets, polarity), settings reaching the engine, editor frame cost. `[.screenshots]` renders every view to PNG for review |
 | `PreviewTests` | M5: preview = pad render, −6 dB trim, preview player (interrupt, stop, rate change, freeing), preview service and level-matched A/B, browser preview, momentary loudness (EBU Tech 3341 case 1), settings file (round trip, invalid values, damaged file, other instances), velocity zones / disabled layers / vMin in the engine, pad copy/paste, mic slot identity, memory |
 | `EngineTests` | Through the real processor on an imported demo library: T-NULL-1 (bit-exact), T-MIDI-1, T-BLOCK-1 (every block size), T-RR-1, T-CLICK-1 (choke, steal, CC 120), T-RT-1 (no allocations, via `AllocationCounter`), library alignment, velocity maps, round robins, interpolation accuracy, snapshot reclamation, kit state. `[.benchmark]` measures CPU load |

@@ -85,6 +85,7 @@ public:
     // Navigation, set by the editor.
     std::function<void (View)> showView;
     std::function<void()> showSettings;
+    std::function<void (const juce::String&)> showMessage; // a short message in the status bar
 
     // Clipboards shared by the views.
     juce::ValueTree padClipboard;

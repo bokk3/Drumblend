@@ -246,3 +246,60 @@ Decisions taken where the spec was silent, ambiguous or had to change. Newest at
 - The tests check both, with headroom for slower CI machines. Hosts render through Direct2D or Core Graphics; the host checklist measures GUI CPU there.
 - Spec refs: GUI-01, GUI-03, GUI-04, §15.2
 
+## D-0046 — State schema 2 and what T-STATE / T-MIG test
+- Context: §19 names T-STATE and T-MIG as the M6 Definition of Done but §18.2 does not define them.
+- Decision: The project state gets schema 2:
+  - `Libraries`: ID, name and folder of each library the kit uses (ST-01).
+  - The kit with its MIDI learn map.
+  - A portable reference per pad: library name and fingerprint (LIB-18), filled in when the pad loads.
+  - `Preset`: name, file and the "modified" mark (ST-06).
+
+  `state/Migration` upgrades older trees step by step before anything reads them; a newer schema is read as far as it is understood.
+
+  The tests:
+  - T-STATE-1: everything set (sounds, parameters, overrides, alignment, polarity, zones, disabled layers, routing, names, notes, MIDI learn, editor size and scale) survives a save and restore, renders bit for bit the same on Main and an aux, and saves again to the same bytes.
+  - T-STATE-2: `getStateInformation` under 5 ms (ST-02); 1.4 ms measured.
+  - T-STATE-3: a restore on another thread before `prepareToPlay` (ST-03).
+  - T-MIG-1: a stored schema 1 state (`tests/fixtures/state-v1.xml`) loads completely and saves as schema 2.
+  - T-MIG-2: migration steps are pure and stop at the current schema.
+- Spec refs: ST-01..04, §18.1
+
+## D-0047 — Restoring state on the calling thread
+- Context: ST-03 says `setStateInformation` posts the kit to the message thread.
+- Decision: The kit is restored on the calling thread, under the kit's lock, and its sounds load in the background as before. Nothing blocks on file I/O. Posting would make a `getStateInformation` right after a restore return the old state, which hosts do (FL Studio's undo, Logic's project save). Only the undo history is cleared on the message thread.
+- Spec refs: ST-02, ST-03, HOST-F02
+
+## D-0048 — Undo/redo
+- Decision:
+  - A step holds two snapshots of the user state: the kit tree and every parameter value. A snapshot is taken after each user action: the end of a parameter gesture, or a kit edit through `KitManager`.
+  - Every GUI edit of a parameter is a gesture. Host automation, CC control and the loader's own changes are not, so they make no steps.
+  - While a mouse button is down the step waits, so one drag is one step. Loading a kit, mix or blend preset is a step too.
+  - Undo/redo sets the parameters through gestures, so the host records them, and restores the kit without reloading sounds that did not change.
+  - `juce::UndoManager` keeps the last 100 steps. A new project or host state starts an empty history.
+  - Buttons in the header, plus Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z where the host passes the keys.
+- Spec refs: ST-10
+
+## D-0049 — Presets
+- Decision:
+  - Kit presets hold all parameters and the kit; parameters missing from a preset go to their defaults.
+  - Mix presets hold, per pad index: level, pan, width, mute, solo, blend mode and law, output, polarity and the mic weights. They also hold the mic VCAs and the master. Mics are matched by mic ID, so a mix fits any kit with the same mics. Layer overrides belong to a sound's layers and are not part of a mix.
+  - Blend presets hold one pad's weights and layer overrides by mic ID.
+  - Starter kits are built in: Empty, Chromatic 16 and GM Kit (Appendix B: notes with the alternate notes, hi-hats in choke group 1).
+  - Auto-fill fills empty pads whose name names a drum ("Snare", "HH Open", "Tom Low", …) with the first sound of the matching category, unused sounds first, from the library last opened in the Browser.
+  - "Modified" means the kit was edited since it was loaded or saved; it is saved with the project.
+  - Save writes over a saved kit; otherwise it asks for a name. Presets go into `Documents/<Company>/<Product>/Presets/{Kits,Mixes,Blends}`; subfolders show as submenus.
+- Spec refs: ST-05, ST-06, §13.2
+
+## D-0050 — MIDI learn
+- Decision:
+  - CC learn: right-click any fader, knob or button → MIDI learn; the next CC is mapped. Mappings (CC, channel, parameter ID) are kit state.
+  - A mapped CC sets the parameter's value for the engine on the audio thread in the same block, so bounces are exact. The host and the GUI are told from the message thread, because notifying the host can take locks (RT-02).
+  - CC moves are not undo steps.
+  - Note learn: right-click a pad → MIDI learn note; the next note becomes the pad's note. *Notes and channel…* edits up to four notes and the channel (ENG-20).
+- Spec refs: ENG-20, ENG-23, RT-02
+
+## D-0051 — Finding libraries before the registry exists
+- Context: The library registry (LIB-20) and manager come with M5b; M6 needs moved projects (host checklist 9) and relink (10).
+- Decision: The library folders in the settings (the Browser's list) stand in for the registry. A pad whose stored folder is missing, or holds another library, is resolved in the LIB-18 order: the same library ID in any known folder, then the same library name and sound ID, then the fingerprint (SHA-256 of the reference mic's file, loudest layer, RR 1, taken from the sound manifest). Mic slots follow a new library ID. Matches by name or fingerprint are reported once in the status bar. *Locate library…* on a missing pad adds a folder to the list, and every missing pad is looked for again. The pad keeps all its settings throughout (LIB-12).
+- Spec refs: LIB-09, LIB-12, LIB-18, §17.3 items 9 and 10
+

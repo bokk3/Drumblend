@@ -21,8 +21,9 @@ A multi-mic drum sampler plug-in built with JUCE. Users import their own drum re
 | M3 Blend & phase | ✅ done | Linked / Free blend, blend laws incl. loudness-compensated Smart blend, per-layer mic blends, polarity per mic and per pad, As recorded / Library / Custom alignment, auto-align on the loaded audio, Tight timing, velocity-layer crossfade |
 | M4 Mixer engine | ✅ done (awaiting CI and the Logic / FL multi-out check) | Pad channels with pan, width and balance, mic VCAs, solo/mute matrix with click-free fades, master on Main, peak/RMS/correlation metering, 16 stereo outputs with fallback to Main |
 | M5 GUI | ✅ done (awaiting CI and the Logic / FL GUI check) | Design system, header and status bar, Kit view with Velocity × Mic map and blend pad, Mixer view, Align view, Browser with previews, Settings (per-machine file), resizing and 75–200 % scaling |
+| M6 State & workflow | ✅ done (awaiting CI and the host checks) | Full state save/restore with migrations, kit / mix / blend presets and starter kits, undo/redo, MIDI learn, missing-library relink |
 | M5b | next | Import Wizard and library management |
-| M6–M8 | planned | State & presets, memory, release |
+| M7–M8 | planned | Memory, release |
 
 The macOS build, AU validation (auval) and pluginval pass in CI. Not verified yet: Logic and FL Studio by hand, and imports of real client recordings. See [`docs/HOST_TESTS.md`](docs/HOST_TESTS.md).
 

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!-- Plug-in state as saved by schema 1 (M0-M5), for the T-MIG migration test. ${LIBRARY} is replaced by the demo
+     library's folder and ${LIBRARY_ID} by its ID when the test runs. -->
+<DrumBlendState schemaVersion="1" pluginVersion="0.1.0-dev+4e3a950">
+  <Parameters>
+    <PARAM id="pad01_level" value="-6.0"/>
+    <PARAM id="pad01_pan" value="-25.0"/>
+    <PARAM id="pad01_mic1" value="0.5"/>
+    <PARAM id="pad01_mic2" value="0.25"/>
+    <PARAM id="pad01_mic3" value="0.25"/>
+    <PARAM id="pad02_tune" value="2.0"/>
+    <PARAM id="mic2_level" value="-3.0"/>
+    <PARAM id="master_level" value="-1.5"/>
+  </Parameters>
+  <Kit seed="7" resetRoundRobinOnPlay="1">
+    <MicSlots>
+      <Slot index="0" key="${LIBRARY_ID}:cond" name="Condenser"/>
+      <Slot index="1" key="${LIBRARY_ID}:ribbon" name="Ribbon"/>
+      <Slot index="2" key="${LIBRARY_ID}:dyn" name="Dynamic"/>
+    </MicSlots>
+    <Pad index="0" notes="36" midiChannel="0" chokeGroup="0" selfChoke="0" chokeMs="20.0" polyphony="8"
+         trigger="oneShot" roundRobin="cycle" alignment="custom" curve="0.25" fixedVelocity="0"
+         intraLayerDb="-1.0" extraRangeDb="0.0" lockedLayer="-1" holdMs="0.0" releaseMs="200.0" blendMode="linked"
+         blendLaw="library" polarity="0" tightTiming="1" preRollMs="1.0" crossfade="0" output="2"
+         libraryRoot="${LIBRARY}" libraryId="${LIBRARY_ID}" soundId="Kick_Deep" soundName="Kick_Deep">
+      <Mic id="ribbon" flip="1" align="12.5"/>
+      <Layer index="2" override="1" weights="1.000000 0.000000 0.000000 0.000000 0.000000 0.000000 0.000000 0.000000"/>
+    </Pad>
+    <Pad index="1" notes="38" midiChannel="0" chokeGroup="0" selfChoke="0" chokeMs="20.0" polyphony="8"
+         trigger="oneShot" roundRobin="cycle" alignment="library" curve="0.0" fixedVelocity="0" intraLayerDb="-1.0"
+         extraRangeDb="0.0" lockedLayer="-1" holdMs="0.0" releaseMs="200.0" blendMode="linked" blendLaw="library"
+         polarity="0" tightTiming="0" preRollMs="1.0" crossfade="0" output="0"/>
+  </Kit>
+  <Editor width="1400" height="900" scale="1.25" lastLibrary="${LIBRARY}"/>
+</DrumBlendState>

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gui/Controls.h"
 #include "gui/EditorContext.h"
 #include "gui/LookAndFeel.h"
 
@@ -21,6 +22,7 @@ class SettingsPanel;
 // (GUI-04). No file I/O in the constructor (GUI-03).
 class DrumBlendEditor final : public juce::AudioProcessorEditor,
                               public juce::DragAndDropContainer,
+                              public ControlMenuHost,
                               private juce::Timer,
                               private EditorContext::Listener
 {
@@ -35,6 +37,9 @@ public:
 
     void paint (juce::Graphics& g) override;
     void resized() override;
+    bool
+    keyPressed (const juce::KeyPress& key) override; // Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z (when the host lets them through)
+    void addParameterMenuItems (juce::PopupMenu& menu, int parameterIndex) override; // MIDI learn (ENG-23)
 
     void showView (View view);
     View getView() const noexcept { return currentView; }

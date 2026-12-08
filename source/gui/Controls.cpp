@@ -337,6 +337,12 @@ void ValueControl::showMenu()
                       valueClipboardSet() = true;
                   });
     menu.addItem (strings::pasteValue, valueClipboardSet(), false, [this] { setValueFromUser (valueClipboard()); });
+    if (const auto index = source->getParameterIndex(); index >= 0)
+        if (auto* host = findParentComponentOfClass<ControlMenuHost>())
+        {
+            menu.addSeparator();
+            host->addParameterMenuItems (menu, index);
+        }
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this));
 }
 
@@ -482,7 +488,24 @@ void ParameterToggle::bind (juce::RangedAudioParameter* parameter)
         attachment = std::make_unique<juce::ButtonParameterAttachment> (*parameter, *this);
         setTitle (parameter->getName (64));
     }
+    bound = parameter;
     setEnabled (parameter != nullptr);
+}
+
+void ParameterToggle::mouseDown (const juce::MouseEvent& e)
+{
+    if (! e.mods.isPopupMenu() || bound == nullptr)
+    {
+        juce::TextButton::mouseDown (e);
+        return;
+    }
+    if (auto* host = findParentComponentOfClass<ControlMenuHost>())
+    {
+        juce::PopupMenu menu;
+        menu.addSectionHeader (bound->getName (64));
+        host->addParameterMenuItems (menu, bound->getParameterIndex());
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this));
+    }
 }
 
 void ParameterToggle::clicked (const juce::ModifierKeys& modifiers)

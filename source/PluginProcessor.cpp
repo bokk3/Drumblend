@@ -2,6 +2,7 @@
 
 #include "BuildInfo.h"
 #include "PluginEditor.h"
+#include "state/Migration.h"
 #include "state/Parameters.h"
 
 namespace drumblend
@@ -11,6 +12,8 @@ namespace
 const juce::Identifier stateTreeType { "DrumBlendState" };
 const juce::Identifier parametersTreeType { "Parameters" };
 const juce::Identifier editorTreeType { "Editor" };
+const juce::Identifier librariesTreeType { "Libraries" };
+const juce::Identifier presetTreeType { "Preset" };
 
 namespace prop
 {
@@ -20,6 +23,12 @@ const juce::Identifier width { "width" };
 const juce::Identifier height { "height" };
 const juce::Identifier lastLibrary { "lastLibrary" };
 const juce::Identifier scale { "scale" };
+const juce::Identifier name { "name" };
+const juce::Identifier file { "file" };
+const juce::Identifier modified { "modified" };
+const juce::Identifier id { "id" };
+const juce::Identifier version { "version" };
+const juce::Identifier root { "root" };
 } // namespace prop
 
 engine::EngineParameterRefs bindParameters (juce::AudioProcessorValueTreeState& state)
@@ -65,12 +74,27 @@ DrumBlendProcessor::DrumBlendProcessor()
     lastEditorWidth = global.editorWidth;
     lastEditorHeight = global.editorHeight;
     editorScale = global.guiScale;
+    for (auto* p : getParameters())
+        if (auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (p))
+        {
+            parameterList.push_back (ranged);
+            rawValues.push_back (parameters.getRawParameterValue (ranged->getParameterID()));
+        }
+    for (auto& c : ccParameter)
+        c = -1;
+    for (auto& c : ccChannel)
+        c = 0;
+
     applySettings();
     settings->addChangeListener (this);
+    history.clear();
+    history.onCheckpoint = [this] { presetModified = true; };
+    startTimerHz (30);
 }
 
 DrumBlendProcessor::~DrumBlendProcessor()
 {
+    stopTimer();
     settings->removeChangeListener (this);
 }
 
@@ -82,6 +106,7 @@ void DrumBlendProcessor::applySettings()
     engine.setStealFadeMs (s.stealFadeMs);
     engine.setPanLaw (s.panLaw);
     kit.setResetRoundRobinOnPlay (s.resetRoundRobinOnPlay);
+    kit.setKnownLibraryFolders (s.libraryFolders); // LIB-12/18: where missing pads are looked for
     previews.setRenderSettings (getSampleRate(), s.panLaw);
 }
 
@@ -152,6 +177,8 @@ void DrumBlendProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     if (offline && kit.isLoading())
         kit.waitUntilLoaded (30000);
 
+    handleControllers (midi); // MIDI learn and learned CCs (ENG-23), before the notes of this block
+
     bool playing = false;
     if (auto* host = getPlayHead())
         if (const auto position = host->getPosition())
@@ -192,8 +219,29 @@ void DrumBlendProcessor::getStateInformation (juce::MemoryBlock& destData)
     juce::ValueTree state { stateTreeType };
     state.setProperty (prop::schemaVersion, stateSchemaVersion, nullptr);
     state.setProperty (prop::pluginVersion, juce::String (build::versionFull), nullptr);
+
+    // ST-01: the libraries the kit uses (for the user's information and for relinking), parameters, kit.
+    const auto kitState = kit.getState();
+    juce::ValueTree libraries { librariesTreeType };
+    for (const auto& pad : kitState)
+        if (const auto libraryId = pad.getProperty (state::kitIds::libraryId).toString();
+            libraryId.isNotEmpty() && ! libraries.getChildWithProperty (prop::id, libraryId).isValid())
+        {
+            juce::ValueTree library { "Library" };
+            library.setProperty (prop::id, libraryId, nullptr);
+            library.setProperty (prop::name, pad.getProperty (state::kitIds::libraryName), nullptr);
+            library.setProperty (prop::root, pad.getProperty (state::kitIds::libraryRoot), nullptr);
+            libraries.appendChild (library, nullptr);
+        }
+    state.appendChild (libraries, nullptr);
     state.appendChild (parameters.copyState(), nullptr);
-    state.appendChild (kit.getState(), nullptr);
+    state.appendChild (kitState, nullptr);
+
+    juce::ValueTree preset { presetTreeType };
+    preset.setProperty (prop::name, getPresetName(), nullptr);
+    preset.setProperty (prop::file, getPresetFile().getFullPathName(), nullptr);
+    preset.setProperty (prop::modified, presetModified.load(), nullptr);
+    state.appendChild (preset, nullptr);
 
     juce::ValueTree editor { editorTreeType };
     editor.setProperty (prop::width, lastEditorWidth.load(), nullptr);
@@ -213,11 +261,11 @@ void DrumBlendProcessor::setStateInformation (const void* data, int sizeInBytes)
     if (xml == nullptr || ! xml->hasTagName (stateTreeType.toString()))
         return;
 
-    const auto state = juce::ValueTree::fromXml (*xml);
+    // ST-04: older schemas are upgraded step by step first.
+    const auto state = state::migration::upgrade (juce::ValueTree::fromXml (*xml));
     if (! state.isValid())
         return;
 
-    // Schema migrations (SPEC ST-04) will hook in here once there is more than one schema version.
     if (const auto savedParameters = state.getChildWithName (parametersTreeType); savedParameters.isValid())
         parameters.replaceState (savedParameters);
 
@@ -231,6 +279,13 @@ void DrumBlendProcessor::setStateInformation (const void* data, int sizeInBytes)
         setEditorScale (static_cast<float> (editor.getProperty (prop::scale, editorScale.load())));
         setLastLibraryFolder (editor.getProperty (prop::lastLibrary).toString());
     }
+
+    if (const auto preset = state.getChildWithName (presetTreeType); preset.isValid())
+    {
+        setPreset (preset.getProperty (prop::name).toString(), juce::File (preset.getProperty (prop::file).toString()));
+        presetModified = static_cast<bool> (preset.getProperty (prop::modified, false));
+    }
+    history.requestClear(); // a new project: nothing to undo (ST-10); may run on any thread (ST-03)
 }
 
 void DrumBlendProcessor::setLastEditorSize (int width, int height) noexcept
@@ -262,5 +317,194 @@ juce::String DrumBlendProcessor::getLastLibraryFolder() const
 {
     const juce::SpinLock::ScopedLockType guard (folderLock);
     return lastLibraryFolder;
+}
+} // namespace drumblend
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Presets (ST-05, ST-06)
+namespace drumblend
+{
+void DrumBlendProcessor::setPreset (const juce::String& newName, const juce::File& newFile)
+{
+    const juce::SpinLock::ScopedLockType guard (presetLock);
+    presetName = newName;
+    presetFile = newFile;
+}
+
+juce::String DrumBlendProcessor::getPresetName() const
+{
+    const juce::SpinLock::ScopedLockType guard (presetLock);
+    return presetName;
+}
+
+juce::File DrumBlendProcessor::getPresetFile() const
+{
+    const juce::SpinLock::ScopedLockType guard (presetLock);
+    return presetFile;
+}
+
+juce::Result DrumBlendProcessor::loadKitPreset (const juce::File& presetFileToLoad)
+{
+    juce::String error;
+    const auto preset = state::presets::load (presetFileToLoad, error);
+    if (! preset.isValid())
+        return juce::Result::fail (error);
+    if (const auto result = state::presets::applyKit (parameters, kit, preset); result.failed())
+        return result;
+    setPreset (state::presets::nameOf (preset), presetFileToLoad);
+    history.checkpoint ("Load kit"); // a preset load can be undone
+    presetModified = false;
+    return juce::Result::ok();
+}
+
+void DrumBlendProcessor::loadStarterKit (int index)
+{
+    const auto preset = state::presets::makeStarterKit (index);
+    state::presets::applyKit (parameters, kit, preset);
+    setPreset (state::presets::nameOf (preset), {});
+    history.checkpoint ("Load kit");
+    presetModified = false;
+}
+
+juce::Result DrumBlendProcessor::saveKitPreset (const juce::File& target)
+{
+    const auto newName = target.getFileNameWithoutExtension();
+    const auto result = state::presets::save (state::presets::makeKit (parameters, kit, newName), target);
+    if (result.wasOk())
+    {
+        setPreset (newName, target);
+        presetModified = false;
+    }
+    return result;
+}
+
+juce::Result DrumBlendProcessor::loadMixPreset (const juce::File& presetFileToLoad)
+{
+    juce::String error;
+    const auto preset = state::presets::load (presetFileToLoad, error);
+    if (! preset.isValid())
+        return juce::Result::fail (error);
+    const auto result = state::presets::applyMix (parameters, kit, preset);
+    history.checkpoint ("Load mix");
+    return result;
+}
+
+juce::Result DrumBlendProcessor::loadBlendPreset (const juce::File& presetFileToLoad, int pad)
+{
+    juce::String error;
+    const auto preset = state::presets::load (presetFileToLoad, error);
+    if (! preset.isValid())
+        return juce::Result::fail (error);
+    const auto result = state::presets::applyBlend (parameters, kit, pad, preset);
+    history.checkpoint ("Load blend");
+    return result;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// MIDI learn (ENG-23)
+
+void DrumBlendProcessor::pushMidiEvent (const MidiEvent& event) noexcept
+{
+    const auto scope = midiFifo.write (1);
+    if (scope.blockSize1 > 0)
+        midiEvents[static_cast<size_t> (scope.startIndex1)] = event;
+    else if (scope.blockSize2 > 0)
+        midiEvents[static_cast<size_t> (scope.startIndex2)] = event;
+    // A full FIFO drops the event: the next CC of the same controller carries the newer value anyway.
+}
+
+void DrumBlendProcessor::handleControllers (const juce::MidiBuffer& midi) noexcept
+{
+    for (const auto metadata : midi)
+    {
+        const auto message = metadata.getMessage();
+        if (message.isController())
+        {
+            const auto number = message.getControllerNumber();
+            const auto channel = message.getChannel();
+            if (const auto learn = learningParameter.exchange (-1); learn >= 0)
+            {
+                pushMidiEvent ({ MidiEvent::Type::learnedCc, number, channel, learn, 0.0f });
+                continue;
+            }
+            const auto parameter = ccParameter[static_cast<size_t> (number)].load (std::memory_order_relaxed);
+            const auto wanted = ccChannel[static_cast<size_t> (number)].load (std::memory_order_relaxed);
+            if (parameter < 0 || parameter >= static_cast<int> (parameterList.size()) ||
+                (wanted != 0 && wanted != channel))
+                continue;
+            // The engine reads the value at once (deterministic bounces); the host and GUI hear of it from the message
+            // thread, since notifying the host may take locks (RT-02).
+            const auto normalised = static_cast<float> (message.getControllerValue()) / 127.0f;
+            auto* p = parameterList[static_cast<size_t> (parameter)];
+            if (auto* raw = rawValues[static_cast<size_t> (parameter)])
+                raw->store (p->convertFrom0to1 (normalised), std::memory_order_relaxed);
+            pushMidiEvent ({ MidiEvent::Type::ccValue, parameter, 0, 0, normalised });
+        }
+        else if (message.isNoteOn())
+            if (const auto pad = learningPad.exchange (-1); pad >= 0)
+                pushMidiEvent ({ MidiEvent::Type::learnedNote, pad, message.getNoteNumber(), 0, 0.0f });
+    }
+}
+
+void DrumBlendProcessor::handleMidiEvents()
+{
+    const auto scope = midiFifo.read (midiFifo.getNumReady());
+    for (const auto [start, size] :
+         { std::pair { scope.startIndex1, scope.blockSize1 }, std::pair { scope.startIndex2, scope.blockSize2 } })
+        for (int i = start; i < start + size; ++i)
+        {
+            const auto& e = midiEvents[static_cast<size_t> (i)];
+            switch (e.type)
+            {
+                case MidiEvent::Type::learnedCc:
+                    if (juce::isPositiveAndBelow (e.c, static_cast<int> (parameterList.size())))
+                        kit.setCcMapping (e.a, 0, parameterList[static_cast<size_t> (e.c)]->getParameterID());
+                    break;
+                case MidiEvent::Type::ccValue:
+                    if (juce::isPositiveAndBelow (e.a, static_cast<int> (parameterList.size())))
+                        parameterList[static_cast<size_t> (e.a)]->setValueNotifyingHost (e.value);
+                    break;
+                case MidiEvent::Type::learnedNote:
+                    kit.setPadNotes (e.a, { e.b });
+                    break;
+            }
+        }
+    syncCcMap();
+}
+
+void DrumBlendProcessor::syncCcMap()
+{
+    if (const auto change = kit.getChangeCount(); change == syncedKitChange)
+        return;
+    else
+        syncedKitChange = change;
+    std::array<int, 128> parameter {};
+    std::array<int, 128> channel {};
+    parameter.fill (-1);
+    for (const auto& mapping : kit.getCcMappings())
+        for (size_t i = 0; i < parameterList.size(); ++i)
+            if (parameterList[i]->getParameterID() == mapping.parameterId)
+            {
+                parameter[static_cast<size_t> (mapping.cc)] = static_cast<int> (i);
+                channel[static_cast<size_t> (mapping.cc)] = mapping.channel;
+            }
+    for (size_t i = 0; i < 128; ++i)
+    {
+        ccParameter[i] = parameter[i];
+        ccChannel[i] = channel[i];
+    }
+}
+
+int DrumBlendProcessor::getCcForParameter (int parameterIndex) const
+{
+    for (size_t i = 0; i < 128; ++i)
+        if (ccParameter[i].load() == parameterIndex)
+            return static_cast<int> (i);
+    return -1;
+}
+
+void DrumBlendProcessor::timerCallback()
+{
+    handleMidiEvents();
 }
 } // namespace drumblend

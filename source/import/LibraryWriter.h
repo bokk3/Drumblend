@@ -13,6 +13,23 @@ namespace drumblend::importer
 // Name of the inter-process lock that keeps two imports from writing one library at once (IMP-12, T-LIB-2).
 juce::String importLockName (const juce::File& libraryRoot);
 
+// The lock an import holds while it writes a library (IMP-12): a guard within this process (two plug-in instances in
+// one DAW: on macOS the inter-process lock is per process and would let both in) plus the inter-process lock (other
+// DAWs, the CLI).
+class ImportLock
+{
+public:
+    explicit ImportLock (const juce::File& libraryRoot);
+    ~ImportLock();
+    bool isHeld() const noexcept { return held; }
+
+private:
+    juce::String key;
+    juce::InterProcessLock processLock;
+    bool held = false, inProcess = false;
+    JUCE_DECLARE_NON_COPYABLE (ImportLock)
+};
+
 struct WriteRequest
 {
     juce::File libraryRoot;

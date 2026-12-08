@@ -9,6 +9,9 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_cryptography/juce_cryptography.h>
 
+#include <mutex>
+#include <set>
+
 namespace drumblend::importer
 {
 namespace
@@ -282,9 +285,9 @@ juce::Result writeLibrary (library::LibraryDefinition& library, std::vector<libr
     if (parent.createDirectory().failed())
         return juce::Result::fail ("Cannot create " + parent.getFullPathName());
 
-    juce::InterProcessLock lock (importLockName (root));
+    const ImportLock lock (root);
     const auto lockInfo = parent.getChildFile ("." + root.getFileName() + ".import-lock");
-    if (! lock.enter (0))
+    if (! lock.isHeld())
     {
         // IMP-12: say who is importing.
         const auto who = lockInfo.loadFileAsString().trim();
@@ -441,5 +444,45 @@ juce::Result writeLibrary (library::LibraryDefinition& library, std::vector<libr
 juce::String importLockName (const juce::File& libraryRoot)
 {
     return LockName::forRoot (libraryRoot);
+}
+
+namespace
+{
+std::mutex& writingLock()
+{
+    static std::mutex m;
+    return m;
+}
+std::set<juce::String>& writingRoots()
+{
+    static std::set<juce::String> roots;
+    return roots;
+}
+} // namespace
+
+ImportLock::ImportLock (const juce::File& libraryRoot)
+    : key (libraryRoot.getFullPathName().toLowerCase())
+    , processLock (importLockName (libraryRoot))
+{
+    {
+        const std::lock_guard<std::mutex> guard (writingLock());
+        inProcess = writingRoots().insert (key).second;
+    }
+    held = inProcess && processLock.enter (0);
+    if (inProcess && ! held)
+    {
+        const std::lock_guard<std::mutex> guard (writingLock());
+        writingRoots().erase (key);
+        inProcess = false;
+    }
+}
+
+ImportLock::~ImportLock()
+{
+    if (! held)
+        return;
+    processLock.exit();
+    const std::lock_guard<std::mutex> guard (writingLock());
+    writingRoots().erase (key);
 }
 } // namespace drumblend::importer

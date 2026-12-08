@@ -256,9 +256,10 @@ TEST_CASE ("T-LIB-2: a second import into the same library is refused with a cle
     const auto source = makeSource (temp / "src");
     const auto root = temp / "lib";
 
-    // Another instance holds the library's import lock (as during its Write step).
-    juce::InterProcessLock other (importLockName (root));
-    REQUIRE (other.enter (0));
+    // Another instance holds the library's import lock (as during its Write step), in this process (two instances in
+    // one DAW) and, through it, for other processes.
+    auto other = std::make_unique<ImportLock> (root);
+    REQUIRE (other->isHeld());
     temp.dir.getChildFile (".lib.import-lock").replaceWithText ("Logic Pro on Studio-Mac, started now");
 
     ImportSession session;
@@ -271,7 +272,7 @@ TEST_CASE ("T-LIB-2: a second import into the same library is refused with a cle
     CHECK (refused.error.contains ("Logic Pro on Studio-Mac")); // IMP-12: who is importing
     CHECK_FALSE (root.exists());                                // nothing half-written
 
-    other.exit();
+    other.reset();
     CHECK (session.write (nullptr, nullptr).written);
 }
 

@@ -303,3 +303,57 @@ Decisions taken where the spec was silent, ambiguous or had to change. Newest at
 - Decision: The library folders in the settings (the Browser's list) stand in for the registry. A pad whose stored folder is missing, or holds another library, is resolved in the LIB-18 order: the same library ID in any known folder, then the same library name and sound ID, then the fingerprint (SHA-256 of the reference mic's file, loudest layer, RR 1, taken from the sound manifest). Mic slots follow a new library ID. Matches by name or fingerprint are reported once in the status bar. *Locate library…* on a missing pad adds a folder to the list, and every missing pad is looked for again. The pad keeps all its settings throughout (LIB-12).
 - Spec refs: LIB-09, LIB-12, LIB-18, §17.3 items 9 and 10
 
+## D-0052 — The library registry
+- Decision:
+  - `libraries.json` (LIB-20) sits next to `settings.json`. It stores, per library: ID, name, folder, source folders, output mode, mics, sound count, size (from the file fingerprints in the manifests, so no audio is read), import date and profile.
+  - Writes are atomic. One registry object is shared by every instance in the process, so an import in one instance updates the others at once (LIB-19). Other processes notice the file's modification time within 2 s.
+  - The same 2 s check marks a library offline when its folder is missing or holds another library, and online again when it comes back (LIB-22).
+  - On a registry change the kit forgets its cached library indexes and looks for missing pads again.
+  - The settings' folder list of M5/M6 is moved into the registry once and emptied. D-0051's stand-in is now the registry.
+- Spec refs: LIB-19..22, D-0051
+
+## D-0053 — How the Import Wizard drives the import
+- Decision:
+  - The wizard edits an `ImportSession`: source, library folder, profile, hand assignments (GUI-51) and Review edits. It runs the same `runImport` as the CLI, so the same profile gives the same library; a test compares the manifests byte for byte.
+  - Validate and Analyse are one dry run (§6.5 steps 5–6 share the measurements). The Analyse page shows what it measured.
+  - Fix decisions are per check (the profile's `fixes`, IMP-08); there is no per-hit choice. Warnings get their recommended fix unless the user picks another. Errors wait for a choice.
+  - The quick path (GUI-60) appears when the best naming proposal has ≥ 90 % confidence and the automatic check found no errors.
+  - Scan, analysis, Review loading and writing run on worker threads; the page is locked meanwhile and Cancel stops the work (IMP-03).
+  - Sessions save as `*.dbsession` (IMP-05). Closing an unfinished import offers to save it.
+  - The profile of each import is written next to the library (`import-profile.dbimport`), so re-import, conversion and "add sounds" reuse it.
+- Spec refs: GUI-50..60, IMP-02..05, IMP-08, IMP-14
+
+## D-0054 — What the M5b wizard leaves out
+- Decision: Not in this milestone, with where it stands:
+  - **Layers step (GUI-53, LAY-03):** the layer source, the dynamics words, the cluster count, the range strategy and the takes per layer can be set, and a per-sound table shows the plan. Still missing:
+    - the loudness scatter plot with draggable cluster bands;
+    - per-sound merge, split, exclude-hit and move-hit;
+    - layer templates per category (LAY-07).
+
+    These need per-hit loudness before analysis and per-sound layer overrides in the import core; they are the next follow-up.
+  - **Mics step (GUI-52):** tokens are assigned to mics with a list per token instead of dragging onto cards; aliases and stereo pairs work the same way. After import, only renaming a library is possible without re-importing; editing mic names, colours or order (MIC-10) is not yet.
+  - **Review (GUI-55):** editable are trim, offset and polarity per mic per sound; per-hit corrections and confidence edits are not.
+  - **Hallway test:** a manual test with people, recorded in `docs/HOST_TESTS.md`.
+- Spec refs: GUI-52, GUI-53, GUI-55, LAY-03, LAY-07, MIC-10
+
+## D-0055 — Library manager operations
+- Decision: Settings → Libraries and the Browser offer:
+  - **Import:** the wizard.
+  - **Add existing:** register a library folder.
+  - **Add sounds:** the wizard into this library with its mic IDs; its other sounds are kept, at most 8 mics.
+  - **Re-import:** incremental, with the stored profile, from the first source folder.
+  - **Convert:** a re-import with the other output mode.
+  - **Relocate source:** a new source folder, then a re-import, so the manifests point to it.
+  - **Rename:** in the registry and in library.json, because kits match by name.
+  - **Report:** opens `import-report.html`.
+  - **Remove:** from the list after a confirmation that names the kit's pads using it. A second, separate confirmation offers to delete the library folder. That is never offered when the folder is, contains, or is inside one of its source folders. Source recordings are never deleted.
+- Spec refs: LIB-21, LIB-23, IMP-04
+
+## D-0056 — Damaged files, naming detection, import lock
+- Decision:
+  - **Damaged headers:** a header that claims more audio than its file can hold is rejected at the scan as QA-14, so a damaged header can never make the analysis allocate gigabytes. For WAV/AIFF the check is frames × channels × bytes against the file size; for FLAC it allows 50:1. T-IMP-9 covers a truncated header, an absurd length, a wrong RIFF size, 60 000 channels, an empty file, random bytes and a cut file.
+  - **Naming detection:** columns are classified from the names of the most common shape, so stray files (a talkback take, one renamed hit) no longer break the proposal; they show as unread.
+  - **T-IMP-10:** 12 naming schemes; 10 are detected exactly. The misses are "folder per mic" and "mic name first", which the Map step's presets and pattern cover.
+  - **Import lock:** a second import into a library that is being written stops at once, saying which program and computer holds the lock (IMP-12, T-LIB-2).
+- Spec refs: IMP-12, QA-14, T-IMP-9, T-IMP-10, T-LIB-2, GUI-58
+

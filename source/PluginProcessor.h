@@ -2,6 +2,7 @@
 
 #include "engine/DrumEngine.h"
 #include "engine/Preview.h"
+#include "library/LibraryRegistry.h"
 #include "state/KitManager.h"
 #include "state/Presets.h"
 #include "state/PreviewService.h"
@@ -61,6 +62,7 @@ public:
     state::Settings& getSettings() noexcept { return *settings; }
     state::PreviewService& getPreviews() noexcept { return previews; }
     state::UndoHistory& getHistory() noexcept { return history; }
+    library::LibraryRegistry& getRegistry() noexcept { return *registry; }
 
     // Presets (ST-05, ST-06). The current kit preset's name and whether it was edited since loading or saving.
     juce::Result loadKitPreset (const juce::File& file);
@@ -96,8 +98,9 @@ public:
     float getEditorScale() const noexcept { return editorScale.load(); }
 
 private:
-    void changeListenerCallback (juce::ChangeBroadcaster*) override { applySettings(); }
+    void changeListenerCallback (juce::ChangeBroadcaster* source) override;
     void applySettings();
+    void applyLibraries();
     void timerCallback() override;
     void syncCcMap();
     void handleControllers (const juce::MidiBuffer& midi) noexcept; // audio thread
@@ -115,6 +118,7 @@ private:
         float value = 0.0f;
     };
     juce::SharedResourcePointer<state::Settings> settings;
+    juce::SharedResourcePointer<library::LibraryRegistry> registry; // LIB-20, shared by every instance (LIB-19)
     juce::AudioProcessorValueTreeState parameters;
     engine::SnapshotStore snapshots;
     state::KitManager kit;

@@ -141,6 +141,23 @@ void PreviewService::previewSound (const SoundPreview& preview)
         });
 }
 
+void PreviewService::previewLoaded (engine::SoundData::Ptr sound, int layer, int roundRobin, int soloMic)
+{
+    if (sound == nullptr || sound->layers.empty())
+        return;
+    engine::PreviewRequest request;
+    request.sound = sound;
+    request.layer = juce::jlimit (0, static_cast<int> (sound->layers.size()) - 1, layer);
+    request.roundRobin = roundRobin;
+    request.velocity = sound->layers[static_cast<size_t> (request.layer)].velHi;
+    request.blendLaw = sound->defaultBlendLaw;
+    const auto numMics = std::min (sound->mics.size(), request.raw.size());
+    for (size_t m = 0; m < numMics; ++m)
+        request.raw[m] = soloMic < 0 || static_cast<size_t> (soloMic) == m ? 1.0f : 0.0f;
+    const auto t = ++ticket;
+    pool.addJob ([this, request, t] { render (request, {}, t); });
+}
+
 void PreviewService::render (engine::PreviewRequest request, engine::PreviewRequest matchTo, std::uint32_t t)
 {
     if (t != ticket.load())

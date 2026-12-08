@@ -199,10 +199,10 @@ private:
                               {
                                   if (safe == nullptr || ! fc.getResult().isDirectory())
                                       return;
-                                  // The folder joins the known libraries; every missing pad is looked for again.
-                                  safe->context.settings.update (
-                                      [path = fc.getResult().getFullPathName()] (state::SettingsData& d)
-                                      { d.libraryFolders.addIfNotAlreadyThere (path); });
+                                  // The library joins the registry; every missing pad is looked for again.
+                                  if (const auto r = safe->context.registry.addOrUpdate (fc.getResult());
+                                      r.failed() && safe->context.showMessage != nullptr)
+                                      safe->context.showMessage (r.getErrorMessage());
                                   safe->context.kit.retryMissing();
                               });
     }

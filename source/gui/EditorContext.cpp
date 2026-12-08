@@ -15,9 +15,11 @@ EditorContext::EditorContext (DrumBlendProcessor& p)
     , kit (p.getKit())
     , parameters (p.getParameterState())
     , settings (p.getSettings())
+    , registry (p.getRegistry())
 {
     processor.addListener (this);
     settings.addChangeListener (this);
+    registry.addChangeListener (this);
     noteNames = settings.get().noteNames;
     slots = kit.getMicSlots();
     lastKitChange = kit.getChangeCount();
@@ -30,12 +32,18 @@ EditorContext::EditorContext (DrumBlendProcessor& p)
 
 EditorContext::~EditorContext()
 {
+    registry.removeChangeListener (this);
     settings.removeChangeListener (this);
     processor.removeListener (this);
 }
 
-void EditorContext::changeListenerCallback (juce::ChangeBroadcaster*)
+void EditorContext::changeListenerCallback (juce::ChangeBroadcaster* source)
 {
+    if (source == &registry)
+    {
+        listeners.call ([] (Listener& l) { l.librariesChanged(); });
+        return;
+    }
     noteNames = settings.get().noteNames;
     listeners.call ([] (Listener& l) { l.settingsChanged(); });
 }

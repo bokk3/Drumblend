@@ -202,9 +202,26 @@ std::optional<Candidate> buildCandidate (const std::vector<juce::String>& stems,
     if (fields.empty())
         return std::nullopt;
 
-    int minFields = std::numeric_limits<int>::max();
+    // Classify with the names of the most common shape only: a few stray files (a talkback take, a renamed hit) must
+    // not change the proposal; verification counts them as unmatched.
+    std::map<int, int> sizeCounts;
     for (const auto& f : fields)
-        minFields = std::min (minFields, f.size());
+        ++sizeCounts[f.size()];
+    const auto usual = std::max_element (sizeCounts.begin(), sizeCounts.end(),
+                                         [] (const auto& a, const auto& b) { return a.second < b.second; })
+                           ->first;
+    {
+        std::vector<juce::StringArray> keptFolders, keptFields;
+        for (size_t i = 0; i < fields.size(); ++i)
+            if (fields[i].size() == usual)
+            {
+                keptFolders.push_back (folders[i]);
+                keptFields.push_back (fields[i]);
+            }
+        folders = std::move (keptFolders);
+        fields = std::move (keptFields);
+    }
+    const auto minFields = usual;
 
     // Classify file-name columns from the right.
     std::vector<std::pair<int, Column>> nameColumns; // (offset from right, column)

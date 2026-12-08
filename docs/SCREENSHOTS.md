@@ -40,3 +40,21 @@ At the minimum window size:
 ## Settings
 
 ![Settings](screenshots/settings.png)
+
+## Import Wizard
+
+Built from a demo source folder (two sounds, three mics, three layers, three takes).
+
+| Step | |
+|---|---|
+| Source | ![Source](screenshots/wizard-1-source.png) |
+| Map | ![Map](screenshots/wizard-2-map.png) |
+| Mics | ![Mics](screenshots/wizard-3-mics.png) |
+| Layers | ![Layers](screenshots/wizard-4-layers.png) |
+| Validate | ![Validate](screenshots/wizard-5-validate.png) |
+| Analyse | ![Analyse](screenshots/wizard-6-analyse.png) |
+| Review | ![Review](screenshots/wizard-7-review.png) |
+| Write | ![Write](screenshots/wizard-8-write.png) |
+
+The Review picture is taken before the selected sound has loaded, so its waveform area is empty; in the plug-in the mics appear overlaid there.
+

@@ -8,12 +8,14 @@
 #include "gui/BrowserView.h"
 #include "gui/Controls.h"
 #include "gui/Header.h"
+#include "gui/ImportWizard.h"
 #include "gui/KitView.h"
 #include "gui/MixerView.h"
 #include "gui/PadGrid.h"
 #include "gui/SettingsPanel.h"
 #include "gui/Theme.h"
 #include "gui/VelocityMap.h"
+#include "import/DemoLibrary.h"
 #include "state/BlendCommands.h"
 
 // M5 GUI (SPEC §14): blend pad geometry, the editor's views, accessibility and tooltips, and the editor's
@@ -436,7 +438,7 @@ TEST_CASE ("Browser lists, filters and loads sounds (GUI-40..43)", "[gui][browse
     auto& browser = editor.getBrowserView();
     REQUIRE (browser.openLibrary (demoLibrary().root));
     CHECK (browser.getNumSounds() == 2);
-    CHECK (rig.processor.getSettings().get().libraryFolders.contains (demoLibrary().root.getFullPathName()));
+    CHECK (rig.processor.getRegistry().findByRoot (demoLibrary().root).has_value()); // LIB-20
 
     browser.setSearchText ("snare");
     REQUIRE (browser.getNumSounds() == 1);
@@ -671,4 +673,22 @@ TEST_CASE ("Screenshots of every view", "[.screenshots]")
     save ("kit-min");
     editor.showView (View::mixer);
     save ("mixer-min");
+
+    // The Import Wizard on a fresh demo source, one picture per step.
+    editor.setSize (1280, 800);
+    TempFolder temp;
+    importer::demo::Spec spec;
+    spec.naming = "{sound}_{mic}_{layer}_{rr}";
+    importer::demo::generate (spec, temp / "My recordings");
+    auto& wizard = editor.showImportWizard();
+    wizard.startNew (temp / "My recordings");
+    REQUIRE (wizard.waitUntilIdle (60000));
+    const char* names[] { "wizard-1-source",   "wizard-2-map",     "wizard-3-mics",   "wizard-4-layers",
+                          "wizard-5-validate", "wizard-6-analyse", "wizard-7-review", "wizard-8-write" };
+    for (int step = 0; step < ImportWizard::numSteps; ++step)
+    {
+        save (names[step]);
+        wizard.next();
+        REQUIRE (wizard.waitUntilIdle (120000));
+    }
 }

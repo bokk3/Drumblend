@@ -1,6 +1,23 @@
 # Importing recordings
 
-How DrumBlend turns a folder of multi-mic drum recordings into a library. The behaviour is specified in `SPEC.md` §6.5–6.13; this guide explains it in practice. The command-line tool `drumblend-import` and the future Import Wizard (M5b) run the same code.
+How DrumBlend turns a folder of multi-mic drum recordings into a library. The behaviour is specified in `SPEC.md` §6.5–6.13; this guide explains it in practice. The Import Wizard in the plug-in and the command-line tool `drumblend-import` run the same code: the same profile gives the same library.
+
+## In the plug-in: the Import Wizard
+
+Open it from the Browser (*Import…*), from the empty Kit view, from Settings → Libraries, or by dropping a folder onto the plug-in window. The steps:
+
+| Step | You do |
+|---|---|
+| Source | Choose the folder. The naming is detected; if it is recognised and nothing needs a decision, *Import with recommended settings* does everything in one go. A saved session or profile can be loaded here |
+| Map | Check how each file name is read; fix the pattern, or select files and *Assign* them by hand |
+| Mics | Which file names are which microphone (several names can be one mic; two can be a stereo pair), names, colours, kind, default blend, reference mic, order. *Same mics as* takes the IDs of a library you imported before |
+| Layers | Where the velocity layers come from (names or loudness), the dynamics words, the velocity ranges, takes per layer |
+| Validate | The checks, in plain language. Errors need a choice; warnings get the recommended fix unless you pick another |
+| Analyse | What was measured per sound and mic |
+| Review | Listen per take and mic, see the mics overlaid, and correct trim, timing or polarity |
+| Write | In place or copied into the library folder, the folder, sample rate for copies, disk and RAM estimates, *Save profile*, *Start* |
+
+Closing an unfinished import offers to save the session to continue later. Finished libraries appear in the Browser of every open instance. Settings → Libraries manages them (add sounds, re-import, convert, relocate the recordings, rename, report, remove).
 
 ## What you need
 

@@ -1146,6 +1146,16 @@ void KitManager::retryMissing()
         publishSnapshot();
 }
 
+void KitManager::refreshLibraries()
+{
+    {
+        std::lock_guard<std::recursive_mutex> guard (lock);
+        libraries.clear();
+        fingerprints.clear();
+    }
+    retryMissing();
+}
+
 juce::String KitManager::getResolveMessage() const
 {
     std::lock_guard<std::recursive_mutex> guard (lock);

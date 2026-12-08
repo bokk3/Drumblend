@@ -101,7 +101,7 @@ std::vector<MicCandidate> collectMicCandidates (const std::vector<SourceFile>& f
 }
 
 juce::Result buildPlan (const std::vector<SourceFile>& files, const TokenPattern& pattern, const MicSetup& mics,
-                        const LayerSetup& layerSetup, ImportPlan& plan)
+                        const LayerSetup& layerSetup, ImportPlan& plan, const Assignments* assignments)
 {
     plan = {};
     if (! pattern.isValid())
@@ -127,8 +127,13 @@ juce::Result buildPlan (const std::vector<SourceFile>& files, const TokenPattern
 
     for (size_t i = 0; i < files.size(); ++i)
     {
-        const auto parsed = pattern.match (files[i].relativeStem);
+        std::optional<ParsedName> parsed;
+        if (assignments != nullptr)
+            if (const auto it = assignments->find (files[i].relativeStem); it != assignments->end())
+                parsed = it->second;
         if (! parsed.has_value())
+            parsed = pattern.match (files[i].relativeStem);
+        if (! parsed.has_value() || parsed->sound.isEmpty() || parsed->mic.isEmpty())
         {
             plan.unparsedFiles.push_back (static_cast<int> (i));
             continue;

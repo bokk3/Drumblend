@@ -41,6 +41,8 @@ public:
 
     void previewPad (const PadPreview& preview);
     void previewSound (const SoundPreview& preview);
+    // A sound already in memory (the Import Wizard's Review, GUI-55): one take, all mics equally or one mic alone.
+    void previewLoaded (engine::SoundData::Ptr sound, int layer, int roundRobin, int soloMic);
     void stop();
 
     // The last rendered clip (waveform in the Browser) and a counter that moves with every new clip.

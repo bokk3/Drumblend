@@ -10,6 +10,9 @@
 // Stage 8 "Write" (SPEC §6.10): manifests and optionally consolidated audio, written transactionally (IMP-12).
 namespace drumblend::importer
 {
+// Name of the inter-process lock that keeps two imports from writing one library at once (IMP-12, T-LIB-2).
+juce::String importLockName (const juce::File& libraryRoot);
+
 struct WriteRequest
 {
     juce::File libraryRoot;

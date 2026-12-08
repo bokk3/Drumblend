@@ -2,6 +2,8 @@
 #include <catch2/reporters/catch_reporter_event_listener.hpp>
 #include <catch2/reporters/catch_reporter_registrars.hpp>
 
+#include "import/ImportSession.h"
+#include "library/LibraryRegistry.h"
 #include "state/Presets.h"
 #include "state/Settings.h"
 
@@ -23,6 +25,9 @@ public:
         presetRoot = juce::File::getSpecialLocation (juce::File::tempDirectory)
                          .getChildFile ("drumblend-test-presets-" + juce::Uuid().toString().substring (0, 8));
         drumblend::state::presets::useRootForTesting (presetRoot);
+        // Nor the user's library registry or Documents folder.
+        drumblend::library::LibraryRegistry::useFileForTesting (presetRoot.getChildFile ("libraries.json"));
+        drumblend::importer::useDocumentsFolderForTesting (presetRoot.getChildFile ("Documents"));
     }
 
     void testRunEnded (const Catch::TestRunStats&) override

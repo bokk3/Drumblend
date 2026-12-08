@@ -26,6 +26,17 @@ Manual host test log (SPEC §17.3). One row per run. Result: ✅ pass · ⚠️ 
 6. Change the buffer size and sample rate during playback; bounce/export right after opening the project (no missing hits, ST-09).
 7. Save, close, reopen: the pads reload their sounds and settings.
 
+## M5b import & library test
+
+Part of the M5b Definition of Done (§19).
+
+1. **Hallway test** (the M5b DoD): three people who have never seen the plug-in each get a folder of multi-mic recordings and the instruction "make these playable in DrumBlend". Note for each: the time until they play the first pad (target: under 10 minutes), where they hesitated, and what they asked. Repeat for whoever fails after fixing what tripped them.
+2. **Same result as the CLI:** import a real session in the wizard, then run `drumblend-import import <src> --out <other> --profile <library>/import-profile.dbimport`. The manifests (`*.json`) of both libraries are identical.
+3. **(13) Import while the transport plays**, in Logic and FL Studio: no dropouts, the host stays responsive, *Cancel* stops the import.
+4. **(15) Two instances:** import in instance A while instance B is open: B's Browser shows the new library at once; pads of B that were missing it are found.
+5. **Drop a folder** onto the plug-in window: the wizard opens on it. Close it halfway: it offers to save the session; resume it from the Source step.
+6. **Library manager:** add sounds from a second recording day into the library, re-import after adding a file, convert to *copied*, unplug the drive (the library shows as offline and comes back when plugged in), rename, remove (the recordings stay).
+
 ## M6 state & workflow test
 
 Part of the M6 Definition of Done (§19): host checklist items 5, 9 and 10 (§17.3).

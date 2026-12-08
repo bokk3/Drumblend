@@ -1,5 +1,6 @@
 #pragma once
 
+#include "import/ImportPlan.h"
 #include "import/ImportProfile.h"
 #include "import/ImportTypes.h"
 #include "import/PatternDetector.h"
@@ -15,10 +16,13 @@ struct ImportRequest
 {
     juce::File sourceFolder;
     juce::File libraryRoot;
-    ImportProfile profile;   // empty pattern / mic list = auto-detect and suggest
-    bool dryRun = false;     // validate + analyse, write nothing
-    bool incremental = true; // reuse unchanged sounds of an existing library (IMP-04)
-    int numThreads = 0;      // 0 = cores - 2 (IMP-03)
+    ImportProfile profile;                       // empty pattern / mic list = auto-detect and suggest
+    Assignments assignments;                     // files assigned by hand in the Map step (GUI-51), by relative stem
+    std::map<juce::String, juce::var> overrides; // sound id -> Review edits ("calibration/dyn/trimDb": -2), IMP-04
+    bool dryRun = false;                         // validate + analyse, write nothing
+    bool incremental = true;                     // reuse unchanged sounds of an existing library (IMP-04)
+    bool addToExisting = false; // keep the library's sounds that are not in this source (LIB-21 "add sounds")
+    int numThreads = 0;         // 0 = cores - 2 (IMP-03)
     ProgressCallback progress;
     std::atomic<bool>* cancel = nullptr;
     int testCrashAfterFiles = -1;

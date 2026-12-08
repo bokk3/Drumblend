@@ -16,6 +16,7 @@ class MixerView;
 class AlignView;
 class BrowserView;
 class SettingsPanel;
+class ImportWizard;
 
 // The editor (SPEC §14): header, the active view, status bar, settings overlay. Laid out at a logical size of at least
 // 1000 x 640 and scaled by the window scale (75-200 %, GUI-01). One frame clock drives every meter and animation
@@ -23,6 +24,7 @@ class SettingsPanel;
 class DrumBlendEditor final : public juce::AudioProcessorEditor,
                               public juce::DragAndDropContainer,
                               public ControlMenuHost,
+                              public juce::FileDragAndDropTarget,
                               private juce::Timer,
                               private EditorContext::Listener
 {
@@ -36,10 +38,21 @@ public:
     ~DrumBlendEditor() override;
 
     void paint (juce::Graphics& g) override;
+    void paintOverChildren (juce::Graphics& g) override;
     void resized() override;
     bool
     keyPressed (const juce::KeyPress& key) override; // Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z (when the host lets them through)
     void addParameterMenuItems (juce::PopupMenu& menu, int parameterIndex) override; // MIDI learn (ENG-23)
+
+    // GUI-57: dropping a folder anywhere on the editor starts the Import Wizard with it.
+    bool isInterestedInFileDrag (const juce::StringArray& files) override;
+    void filesDropped (const juce::StringArray& files, int x, int y) override;
+    void fileDragEnter (const juce::StringArray&, int, int) override;
+    void fileDragExit (const juce::StringArray&) override;
+
+    ImportWizard& showImportWizard(); // creates it on first use
+    ImportWizard* getImportWizard() noexcept { return wizard.get(); }
+    void closeImportWizard();
 
     void showView (View view);
     View getView() const noexcept { return currentView; }
@@ -74,6 +87,8 @@ private:
     std::unique_ptr<AlignView> alignView;
     std::unique_ptr<BrowserView> browserView;
     std::unique_ptr<SettingsPanel> settingsPanel;
+    std::unique_ptr<ImportWizard> wizard;
+    bool dropHighlight = false;
     std::unique_ptr<juce::TooltipWindow> tooltipWindow;
     std::unique_ptr<juce::VBlankAttachment> vblank;
     View currentView = View::kit;

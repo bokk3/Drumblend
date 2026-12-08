@@ -11,6 +11,18 @@ void registerImportFormats (juce::AudioFormatManager& manager)
     manager.registerFormat (new juce::FlacAudioFormat(), false);
 }
 
+namespace
+{
+// A damaged header can claim far more audio than the file contains; decoding it would allocate for the claim.
+// Uncompressed formats hold exactly their frames; FLAC never compresses real recordings 50:1.
+bool claimsMoreThanItHolds (const AudioHeader& header, juce::int64 fileSize)
+{
+    const auto bytes = static_cast<double> (header.length) * header.channels * std::max (8, header.bitsPerSample) / 8.0;
+    const auto ratio = header.format.containsIgnoreCase ("flac") ? 50.0 : 1.0;
+    return bytes > static_cast<double> (fileSize) * ratio + 4096.0;
+}
+} // namespace
+
 AudioHeader readHeader (juce::AudioFormatManager& manager, const juce::File& file)
 {
     AudioHeader header;
@@ -43,6 +55,8 @@ AudioHeader readHeader (juce::AudioFormatManager& manager, const juce::File& fil
         header.error = "contains no audio";
     else if (static_cast<double> (header.length) > maxImportFileSeconds * header.sampleRate)
         header.error = "longer than 20 minutes";
+    else if (claimsMoreThanItHolds (header, file.getSize()))
+        header.error = "the header claims more audio than the file holds (damaged file)"; // T-IMP-9: no huge allocation
     else
         header.readable = true;
 

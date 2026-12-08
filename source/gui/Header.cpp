@@ -397,8 +397,8 @@ void StatusBar::updateStatus()
             loading = p;
         problems += (s.state == state::PadState::missing || s.state == state::PadState::error) ? 1 : 0;
     }
-    parts.add (assigned == 0 && context.settings.get().libraryFolders.isEmpty() ? strings::statusNoLibrary
-                                                                                : strings::statusLibraryOk);
+    parts.add (assigned == 0 && context.registry.getEntries().empty() ? strings::statusNoLibrary
+                                                                      : strings::statusLibraryOk);
     if (loading >= 0)
         parts.add (juce::String (strings::statusLoading) + " " + context.padName (loading));
     parts.add (juce::String (strings::statusWarnings) + ": " + juce::String (problems));

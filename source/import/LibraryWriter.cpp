@@ -282,9 +282,20 @@ juce::Result writeLibrary (library::LibraryDefinition& library, std::vector<libr
     if (parent.createDirectory().failed())
         return juce::Result::fail ("Cannot create " + parent.getFullPathName());
 
-    juce::InterProcessLock lock (LockName::forRoot (root));
+    juce::InterProcessLock lock (importLockName (root));
+    const auto lockInfo = parent.getChildFile ("." + root.getFileName() + ".import-lock");
     if (! lock.enter (0))
-        return juce::Result::fail ("Another import is writing to this library right now");
+    {
+        // IMP-12: say who is importing.
+        const auto who = lockInfo.loadFileAsString().trim();
+        return juce::Result::fail ("Another import is writing to this library right now" +
+                                   (who.isNotEmpty() ? " (" + who + ")" : juce::String()) +
+                                   ". Try again when it has finished.");
+    }
+    lockInfo.replaceWithText (juce::File::getSpecialLocation (juce::File::currentApplicationFile).getFileName() +
+                              " on " + juce::SystemStats::getComputerName() + ", started " +
+                              juce::Time::getCurrentTime().toString (true, true));
+    const juce::ScopeGuard removeInfo { [lockInfo] { lockInfo.deleteFile(); } };
 
     if (auto recovered = recoverInterruptedWrite (root); recovered.failed())
         return recovered;
@@ -425,5 +436,10 @@ juce::Result writeLibrary (library::LibraryDefinition& library, std::vector<libr
         backup.deleteRecursively();
 
     return juce::Result::ok();
+}
+
+juce::String importLockName (const juce::File& libraryRoot)
+{
+    return LockName::forRoot (libraryRoot);
 }
 } // namespace drumblend::importer

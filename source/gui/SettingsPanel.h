@@ -25,6 +25,9 @@ public:
 
 private:
     void settingsChanged() override { refresh(); }
+    void librariesChanged() override { refresh(); }
+    const library::RegistryEntry* selectedLibrary() const;
+    void removeLibrary (const library::RegistryEntry& entry);
     void refresh();
     juce::Rectangle<int> panelBounds() const;
 
@@ -35,14 +38,17 @@ private:
     juce::Label title, librariesTitle, memoryTitle, memoryText, soundTitle, displayTitle, aboutTitle, aboutText,
         voicesNote;
     juce::ListBox libraryList { "libraries", nullptr };
-    juce::TextButton addButton { strings::addLibrary }, removeButton { strings::removeLibrary },
-        closeButton { strings::close };
+    juce::TextButton addButton { strings::libAddExisting }, removeButton { strings::libRemove },
+        closeButton { strings::close }, importButton { strings::importButton },
+        addSoundsButton { strings::libAddSounds }, reimportButton { strings::libReimport },
+        convertButton { strings::libConvert }, renameButton { strings::libRename },
+        relocateButton { strings::libRelocate }, reportButton { strings::libReport };
     std::unique_ptr<ChoiceBox> voicesBox, realtimeBox, offlineBox, panLawBox, noteNamesBox, scaleBox;
     ValueControl stealFade { ValueControl::Style::bar };
     juce::ToggleButton resetRrButton { strings::resetRr }, tooltipsButton { strings::tooltips };
     std::vector<std::pair<juce::Label*, juce::Component*>> rows;
     std::vector<std::unique_ptr<juce::Label>> captions;
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::StringArray folders;
+    std::vector<library::RegistryEntry> entries;
 };
 } // namespace drumblend

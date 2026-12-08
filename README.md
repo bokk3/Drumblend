@@ -22,7 +22,7 @@ A multi-mic drum sampler plug-in built with JUCE. Users import their own drum re
 | M4 Mixer engine | ✅ done (awaiting CI and the Logic / FL multi-out check) | Pad channels with pan, width and balance, mic VCAs, solo/mute matrix with click-free fades, master on Main, peak/RMS/correlation metering, 16 stereo outputs with fallback to Main |
 | M5 GUI | ✅ done (awaiting CI and the Logic / FL GUI check) | Design system, header and status bar, Kit view with Velocity × Mic map and blend pad, Mixer view, Align view, Browser with previews, Settings (per-machine file), resizing and 75–200 % scaling |
 | M6 State & workflow | ✅ done (awaiting CI and the host checks) | Full state save/restore with migrations, kit / mix / blend presets and starter kits, undo/redo, MIDI learn, missing-library relink |
-| M5b | next | Import Wizard and library management |
+| M5b Import Wizard & libraries | ✅ done, with gaps in D-0054 (awaiting CI and the hallway test) | Eight-step wizard with auto-detect and quick path, library registry and manager, live updates across instances, damaged-file and naming robustness |
 | M7–M8 | planned | Memory, release |
 
 The macOS build, AU validation (auval) and pluginval pass in CI. Not verified yet: Logic and FL Studio by hand, and imports of real client recordings. See [`docs/HOST_TESTS.md`](docs/HOST_TESTS.md).
@@ -96,7 +96,7 @@ cmake -S . -B build -DDRUMBLEND_COPY_PLUGIN=ON -DDRUMBLEND_VST3_COPY_DIR="%LOCAL
 
 ## Importing recordings
 
-The plug-in ships without samples: every user imports their own recordings. Until the Import Wizard lands in the plug-in (M5b), the same pipeline runs from the command line:
+The plug-in ships without samples: every user imports their own recordings with the Import Wizard (Browser → *Import…*, or drop a folder onto the window). The same pipeline runs from the command line:
 
 ```
 # 1. Recognise the naming, suggest the mics, write an editable profile

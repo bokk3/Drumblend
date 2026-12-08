@@ -85,8 +85,19 @@ DrumBlendProcessor::DrumBlendProcessor()
     for (auto& c : ccChannel)
         c = 0;
 
+    // The library folders of M5/M6 settings move into the registry once.
+    if (const auto folders = settings->get().libraryFolders; ! folders.isEmpty())
+    {
+        for (const auto& folder : folders)
+            if (! registry->findByRoot (juce::File (folder)).has_value())
+                registry->addOrUpdate (juce::File (folder));
+        settings->update ([] (state::SettingsData& d) { d.libraryFolders.clear(); });
+    }
+
     applySettings();
+    applyLibraries();
     settings->addChangeListener (this);
+    registry->addChangeListener (this);
     history.clear();
     history.onCheckpoint = [this] { presetModified = true; };
     startTimerHz (30);
@@ -95,7 +106,28 @@ DrumBlendProcessor::DrumBlendProcessor()
 DrumBlendProcessor::~DrumBlendProcessor()
 {
     stopTimer();
+    registry->removeChangeListener (this);
     settings->removeChangeListener (this);
+}
+
+void DrumBlendProcessor::changeListenerCallback (juce::ChangeBroadcaster* source)
+{
+    if (source == &registry.get())
+    {
+        kit.refreshLibraries();
+        applyLibraries();
+    }
+    else
+        applySettings();
+}
+
+void DrumBlendProcessor::applyLibraries()
+{
+    // LIB-12/18: where missing pads are looked for.
+    auto folders = registry->getRoots();
+    folders.addArray (settings->get().libraryFolders);
+    folders.removeDuplicates (false);
+    kit.setKnownLibraryFolders (folders);
 }
 
 void DrumBlendProcessor::applySettings()
@@ -106,7 +138,7 @@ void DrumBlendProcessor::applySettings()
     engine.setStealFadeMs (s.stealFadeMs);
     engine.setPanLaw (s.panLaw);
     kit.setResetRoundRobinOnPlay (s.resetRoundRobinOnPlay);
-    kit.setKnownLibraryFolders (s.libraryFolders); // LIB-12/18: where missing pads are looked for
+    applyLibraries();
     previews.setRenderSettings (getSampleRate(), s.panLaw);
 }
 

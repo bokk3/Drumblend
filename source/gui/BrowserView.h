@@ -30,7 +30,11 @@ public:
     void loadSelectedTo (int pad);
 
 private:
-    void settingsChanged() override { refreshLibraries(); }
+    void settingsChanged() override
+    {
+        keepBlendButton.setToggleState (context.settings.get().keepBlendOnSwap, juce::dontSendNotification);
+    }
+    void librariesChanged() override { refreshLibraries(); }
     void handleAsyncUpdate() override; // opens the libraries after the editor is up (GUI-03: no file I/O before)
     void selectionChanged() override { updatePreviewPanel(); }
     void frame() override;
@@ -68,7 +72,8 @@ private:
 
     EditorContext& context;
     std::unique_ptr<ChoiceBox> libraryBox;
-    juce::TextButton addLibraryButton { strings::addLibrary }, removeLibraryButton { strings::removeLibrary };
+    juce::TextButton addLibraryButton { strings::addLibrary }, removeLibraryButton { strings::removeLibrary },
+        importButton { strings::importButton };
     juce::Label categoriesTitle, tagsTitle, libraryMessage, previewTitle, previewName, previewInfo;
     juce::ListBox categoryList { "categories", nullptr };
     juce::Component tagHolder;
@@ -86,7 +91,7 @@ private:
 
     // Empty state (GUI-57).
     juce::Label emptyTitle, emptyText;
-    juce::TextButton emptyButton { strings::openLibrary };
+    juce::TextButton emptyButton { strings::importRecordings }, emptyOpenButton { strings::openLibrary };
 
     juce::StringArray folders;
     int libraryIndex = -1;

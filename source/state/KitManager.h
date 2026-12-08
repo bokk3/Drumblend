@@ -59,6 +59,9 @@ public:
     // list changes.
     void setKnownLibraryFolders (const juce::StringArray& folders);
     void retryMissing();
+    // A library changed on disk (import, re-import, rename, removal: LIB-19): read the manifests again next time and
+    // look for the missing pads once more.
+    void refreshLibraries();
     // "3 pads were matched to library 'Studio A'" after pads were resolved by name or fingerprint; empty otherwise.
     juce::String getResolveMessage() const;
 

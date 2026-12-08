@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/Metering.h"
+#include "library/LibraryRegistry.h"
 #include "state/KitManager.h"
 #include "state/Settings.h"
 
@@ -42,6 +43,7 @@ public:
     state::KitManager& kit;
     juce::AudioProcessorValueTreeState& parameters;
     state::Settings& settings;
+    library::LibraryRegistry& registry;
 
     struct Listener
     {
@@ -50,7 +52,8 @@ public:
         virtual void kitChanged() {}        // kit state or a pad's load state changed
         virtual void parametersChanged() {} // any automatable parameter changed (host automation included)
         virtual void settingsChanged() {}
-        virtual void frame() {} // once per display frame while the editor is open
+        virtual void librariesChanged() {} // the library registry changed (import, removal, rename, LIB-19)
+        virtual void frame() {}            // once per display frame while the editor is open
     };
     void addListener (Listener* l) { listeners.add (l); }
     void removeListener (Listener* l) { listeners.remove (l); }
@@ -86,6 +89,16 @@ public:
     std::function<void (View)> showView;
     std::function<void()> showSettings;
     std::function<void (const juce::String&)> showMessage; // a short message in the status bar
+    // The Import Wizard (§14.4.7): a new import (source may be empty), adding sounds to / re-importing / converting a
+    // registered library.
+    std::function<void (const juce::File& source)> startImport;
+    enum class LibraryAction
+    {
+        addSounds,
+        reimport,
+        convert
+    };
+    std::function<void (const juce::String& libraryId, LibraryAction action)> manageLibrary;
 
     // Clipboards shared by the views.
     juce::ValueTree padClipboard;

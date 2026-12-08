@@ -205,7 +205,8 @@ ImportResult runImport (const ImportRequest& request)
     // ---- 4. Layers / plan
     // --------------------------------------------------------------------------------------------
     ImportPlan plan;
-    if (auto built = buildPlan (files, pattern, profile.micSetup, profile.layerSetup, plan); built.failed())
+    if (auto built = buildPlan (files, pattern, profile.micSetup, profile.layerSetup, plan, &request.assignments);
+        built.failed())
     {
         result.error = built.getErrorMessage();
         return finish();
@@ -315,9 +316,32 @@ ImportResult runImport (const ImportRequest& request)
             definition->overrides = it->second.overrides; // user overrides survive re-imports (IMP-04)
             library::manifest::applyOverrides (*definition);
         }
+        if (const auto it = request.overrides.find (definition->id); it != request.overrides.end())
+        {
+            // Review edits (GUI-55) on top of earlier ones.
+            auto* merged = new juce::DynamicObject();
+            juce::var all (merged);
+            for (const auto* source : { definition->overrides.getDynamicObject(), it->second.getDynamicObject() })
+                if (source != nullptr)
+                    for (const auto& property : source->getProperties())
+                        merged->setProperty (property.name, property.value);
+            definition->overrides = all;
+            library::manifest::applyOverrides (*definition);
+        }
         result.sounds.push_back (std::move (*definition));
         ++result.stats.soundsAnalysed;
     }
+
+    // Adding sounds to an existing library (LIB-21): its other sounds stay as they are.
+    if (request.addToExisting && previous.present)
+        for (const auto& [id, definition] : previous.sounds)
+            if (std::none_of (result.sounds.begin(), result.sounds.end(),
+                              [&] (const library::SoundDefinition& s) { return s.id == id; }))
+            {
+                result.sounds.push_back (definition);
+                reused.insert (id);
+                ++result.stats.soundsReused;
+            }
 
     // ---- Library definition
     // ------------------------------------------------------------------------------------------
@@ -353,6 +377,19 @@ ImportResult runImport (const ImportRequest& request)
         if (mic.isSplitStereo())
             definition.aliases.addArray (juce::StringArray { mic.leftToken, mic.rightToken });
         lib.mics.push_back (std::move (definition));
+    }
+    // Mics of kept sounds that this import does not configure (LIB-23: compatible mic sets share IDs).
+    for (const auto& micId : usedMics)
+        if (std::none_of (lib.mics.begin(), lib.mics.end(),
+                          [&] (const library::MicDefinition& m) { return m.id == micId; }))
+            if (const auto* old = previous.library.findMic (micId))
+                lib.mics.push_back (*old);
+    if (static_cast<int> (lib.mics.size()) > library::maxMics)
+    {
+        result.error = "The library would have " + juce::String (static_cast<int> (lib.mics.size())) +
+                       " mics; at most 8 are possible. Map the new mics onto the library's mics in the Mics step "
+                       "(MIC-09).";
+        return finish();
     }
 
     juce::int64 newest = 0;

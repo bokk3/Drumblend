@@ -63,8 +63,11 @@ struct ImportPlan
 
 std::vector<MicCandidate> collectMicCandidates (const std::vector<SourceFile>& files, const TokenPattern& pattern);
 
+// Manual assignments (GUI-51 bulk edit): relative stem -> parsed fields, used instead of the pattern for that file.
+using Assignments = std::map<juce::String, ParsedName>;
+
 juce::Result buildPlan (const std::vector<SourceFile>& files, const TokenPattern& pattern, const MicSetup& mics,
-                        const LayerSetup& layers, ImportPlan& plan);
+                        const LayerSetup& layers, ImportPlan& plan, const Assignments* assignments = nullptr);
 
 // Loudness mode (LAY-01): replaces the layers of every sound by clusters of the given per-hit loudness (LUFS).
 void assignLayersByLoudness (ImportPlan& plan, const std::vector<float>& hitLoudness, const LayerSetup& layers);

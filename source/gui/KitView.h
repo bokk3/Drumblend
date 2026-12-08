@@ -25,6 +25,7 @@ private:
     void selectionChanged() override { bindPad(); }
     void kitChanged() override;
     void settingsChanged() override { refreshChoices(); }
+    void librariesChanged() override { kitChanged(); }
     void frame() override;
     void bindPad();
     void refreshChoices();
@@ -58,7 +59,7 @@ private:
 
     // First-run empty state (GUI-57).
     juce::Label emptyTitle, emptyText;
-    juce::TextButton emptyButton { strings::openLibrary };
+    juce::TextButton emptyButton { strings::importRecordings };
     bool kitEmpty = false;
     juce::Rectangle<int> mapBox, playbackBox, velocityBox;
     int shownLayerCount = -1;

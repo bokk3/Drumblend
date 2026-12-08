@@ -4,6 +4,7 @@
 #include "gui/AlignView.h"
 #include "gui/BrowserView.h"
 #include "gui/Header.h"
+#include "gui/ImportWizard.h"
 #include "gui/KitView.h"
 #include "gui/MixerView.h"
 #include "gui/SettingsPanel.h"
@@ -23,6 +24,16 @@ DrumBlendEditor::DrumBlendEditor (DrumBlendProcessor& processorToEdit)
     {
         if (statusBar != nullptr)
             statusBar->showMessage (text);
+    };
+    context->startImport = [this] (const juce::File& folder)
+    {
+        showSettings (false);
+        showImportWizard().startNew (folder);
+    };
+    context->manageLibrary = [this] (const juce::String& id, EditorContext::LibraryAction action)
+    {
+        showSettings (false);
+        showImportWizard().manageLibrary (id, action);
     };
 
     header = std::make_unique<Header> (*context);
@@ -71,6 +82,7 @@ DrumBlendEditor::~DrumBlendEditor()
 {
     stopTimer();
     vblank.reset();
+    wizard.reset();
     context->removeListener (this);
     tooltipWindow.reset();
     settingsPanel.reset();
@@ -132,6 +144,58 @@ void DrumBlendEditor::updateTooltips()
         tooltipWindow->setLookAndFeel (&lookAndFeel);
 }
 
+ImportWizard& DrumBlendEditor::showImportWizard()
+{
+    if (wizard == nullptr)
+    {
+        wizard = std::make_unique<ImportWizard> (*context);
+        wizard->onClose = [this]
+        {
+            // Called from inside the wizard: delete it after this callback returns.
+            juce::MessageManager::callAsync (
+                [safe = juce::Component::SafePointer<DrumBlendEditor> (this)]
+                {
+                    if (safe != nullptr)
+                        safe->closeImportWizard();
+                });
+        };
+        content.addAndMakeVisible (*wizard);
+        wizard->setBounds (content.getLocalBounds());
+    }
+    wizard->toFront (true);
+    return *wizard;
+}
+
+void DrumBlendEditor::closeImportWizard()
+{
+    wizard.reset();
+}
+
+bool DrumBlendEditor::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    return files.size() == 1 && juce::File (files[0]).isDirectory();
+}
+
+void DrumBlendEditor::fileDragEnter (const juce::StringArray&, int, int)
+{
+    dropHighlight = true;
+    repaint();
+}
+
+void DrumBlendEditor::fileDragExit (const juce::StringArray&)
+{
+    dropHighlight = false;
+    repaint();
+}
+
+void DrumBlendEditor::filesDropped (const juce::StringArray& files, int, int)
+{
+    dropHighlight = false;
+    repaint();
+    if (files.size() == 1 && juce::File (files[0]).isDirectory())
+        context->startImport (juce::File (files[0]));
+}
+
 bool DrumBlendEditor::keyPressed (const juce::KeyPress& key)
 {
     auto& history = drumBlendProcessor.getHistory();
@@ -160,6 +224,18 @@ void DrumBlendEditor::paint (juce::Graphics& g)
     g.fillAll (theme::bg0);
 }
 
+void DrumBlendEditor::paintOverChildren (juce::Graphics& g)
+{
+    if (! dropHighlight)
+        return;
+    g.setColour (theme::accent.withAlpha (0.15f));
+    g.fillAll();
+    g.setColour (theme::accent);
+    g.drawRect (getLocalBounds(), 3);
+    g.setFont (theme::font (theme::textTitle, true));
+    g.drawText (strings::dropToImport, getLocalBounds(), juce::Justification::centred);
+}
+
 void DrumBlendEditor::resized()
 {
     const auto logicalWidth = juce::roundToInt (static_cast<float> (getWidth()) / scale);
@@ -174,6 +250,8 @@ void DrumBlendEditor::resized()
          std::initializer_list<juce::Component*> { kitView.get(), mixerView.get(), alignView.get(), browserView.get() })
         view->setBounds (area);
     settingsPanel->setBounds (content.getLocalBounds());
+    if (wizard != nullptr)
+        wizard->setBounds (content.getLocalBounds());
 
     if (persistSize)
     {

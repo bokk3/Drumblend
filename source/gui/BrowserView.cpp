@@ -36,11 +36,18 @@ BrowserView::BrowserView (EditorContext& c)
     {
         if (! juce::isPositiveAndBelow (libraryIndex, folders.size()))
             return;
-        const auto folder = folders[libraryIndex];
-        context.settings.update ([folder] (state::SettingsData& d) { d.libraryFolders.removeString (folder); });
+        if (const auto entry = context.registry.findByRoot (juce::File (folders[libraryIndex])))
+            context.registry.remove (entry->libraryId); // from the list only; nothing is deleted
     };
     addAndMakeVisible (addLibraryButton);
     addAndMakeVisible (removeLibraryButton);
+    importButton.setTooltip (strings::tipImport);
+    importButton.onClick = [this]
+    {
+        if (context.startImport != nullptr)
+            context.startImport ({});
+    };
+    addAndMakeVisible (importButton);
 
     for (auto* label : { &categoriesTitle, &tagsTitle, &previewTitle })
     {
@@ -128,14 +135,21 @@ BrowserView::BrowserView (EditorContext& c)
     emptyTitle.setJustificationType (juce::Justification::centred);
     emptyText.setText (strings::emptyKitText, juce::dontSendNotification);
     styleCaption (emptyText, theme::textBody, juce::Justification::centredTop);
-    emptyButton.setTooltip (strings::tipOpenLibrary);
-    emptyButton.onClick = [this] { chooseLibraryFolder(); };
+    emptyButton.setTooltip (strings::tipImport);
+    emptyButton.onClick = [this]
+    {
+        if (context.startImport != nullptr)
+            context.startImport ({}); // GUI-57
+    };
+    emptyOpenButton.setTooltip (strings::tipOpenLibrary);
+    emptyOpenButton.onClick = [this] { chooseLibraryFolder(); };
     addChildComponent (emptyTitle);
     addChildComponent (emptyText);
     addChildComponent (emptyButton);
+    addChildComponent (emptyOpenButton);
 
     context.addListener (this);
-    folders = context.settings.get().libraryFolders; // the empty state is known without touching the disk
+    folders = context.registry.getRoots(); // the empty state is known without touching the disk
     triggerAsyncUpdate();
 }
 
@@ -149,9 +163,8 @@ void BrowserView::handleAsyncUpdate()
 {
     // The library folder of earlier versions (processor state) joins the list.
     if (const juce::File last (context.processor.getLastLibraryFolder()); last.isDirectory())
-        if (! context.settings.get().libraryFolders.contains (last.getFullPathName()))
-            context.settings.update ([path = last.getFullPathName()] (state::SettingsData& d)
-                                     { d.libraryFolders.addIfNotAlreadyThere (path); });
+        if (! context.registry.findByRoot (last).has_value())
+            context.registry.addOrUpdate (last);
     refreshLibraries();
 }
 
@@ -161,10 +174,14 @@ void BrowserView::refreshLibraries()
     keepBlendButton.setToggleState (settings.keepBlendOnSwap, juce::dontSendNotification);
     const auto previous =
         juce::isPositiveAndBelow (libraryIndex, folders.size()) ? folders[libraryIndex] : juce::String();
-    folders = settings.libraryFolders;
+    folders.clear();
     libraryBox->clear (juce::dontSendNotification);
-    for (int i = 0; i < folders.size(); ++i)
-        libraryBox->addItem (juce::File (folders[i]).getFileName(), i + 1);
+    for (const auto& entry : context.registry.getEntries())
+    {
+        folders.add (entry.root.getFullPathName());
+        libraryBox->addItem (entry.name + (entry.online ? juce::String() : juce::String (" ") + strings::offline),
+                             folders.size());
+    }
 
     auto index = folders.indexOf (previous);
     if (index < 0)
@@ -250,8 +267,11 @@ bool BrowserView::openLibrary (const juce::File& folder)
         libraryMessage.setText (strings::notALibrary + folder.getFullPathName(), juce::dontSendNotification);
         return false;
     }
-    context.settings.update ([path = folder.getFullPathName()] (state::SettingsData& d)
-                             { d.libraryFolders.addIfNotAlreadyThere (path); });
+    if (const auto r = context.registry.addOrUpdate (folder); r.failed())
+    {
+        libraryMessage.setText (r.getErrorMessage(), juce::dontSendNotification);
+        return false;
+    }
     context.processor.setLastLibraryFolder (folder.getFullPathName());
     libraryIndex = -1;
     refreshLibraries();
@@ -608,12 +628,13 @@ void BrowserView::resized()
 {
     auto area = getLocalBounds().reduced (12);
     const auto empty = folders.isEmpty();
-    for (auto* comp : std::initializer_list<juce::Component*> { &emptyTitle, &emptyText, &emptyButton })
+    for (auto* comp :
+         std::initializer_list<juce::Component*> { &emptyTitle, &emptyText, &emptyButton, &emptyOpenButton })
         comp->setVisible (empty);
     for (auto* comp : std::initializer_list<juce::Component*> {
-             libraryBox.get(), &addLibraryButton, &removeLibraryButton, &categoriesTitle, &tagsTitle, &categoryList,
-             &tagHolder, &searchBox, &table, &previewTitle, &previewName, &previewInfo, &velocity, &playButton,
-             &loadButton, &keepBlendButton })
+             libraryBox.get(), &addLibraryButton, &removeLibraryButton, &importButton, &categoriesTitle, &tagsTitle,
+             &categoryList, &tagHolder, &searchBox, &table, &previewTitle, &previewName, &previewInfo, &velocity,
+             &playButton, &loadButton, &keepBlendButton })
         comp->setVisible (! empty);
     for (auto& b : layerButtons)
         b->setVisible (! empty);
@@ -624,7 +645,9 @@ void BrowserView::resized()
         auto centre = area.withSizeKeepingCentre (std::min (area.getWidth(), 520), 200);
         emptyTitle.setBounds (centre.removeFromTop (36));
         emptyText.setBounds (centre.removeFromTop (100));
-        emptyButton.setBounds (centre.removeFromTop (32).withSizeKeepingCentre (220, 32));
+        emptyButton.setBounds (centre.removeFromTop (32).withSizeKeepingCentre (240, 32));
+        centre.removeFromTop (8);
+        emptyOpenButton.setBounds (centre.removeFromTop (28).withSizeKeepingCentre (240, 28));
         libraryMessage.setBounds (area.removeFromBottom (20));
         return;
     }
@@ -632,6 +655,8 @@ void BrowserView::resized()
     // Left column: library, categories, tags.
     auto left = area.removeFromLeft (200);
     libraryBox->setBounds (left.removeFromTop (24));
+    left.removeFromTop (4);
+    importButton.setBounds (left.removeFromTop (24));
     left.removeFromTop (4);
     addLibraryButton.setBounds (left.removeFromTop (24));
     left.removeFromTop (4);

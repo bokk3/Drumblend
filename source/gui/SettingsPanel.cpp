@@ -2,6 +2,7 @@
 
 #include "BuildInfo.h"
 #include "PluginProcessor.h"
+#include "gui/Dialogs.h"
 #include "gui/Theme.h"
 
 namespace drumblend
@@ -55,32 +56,92 @@ SettingsPanel::SettingsPanel (EditorContext& c)
                        juce::dontSendNotification);
     for (juce::Component* comp : std::initializer_list<juce::Component*> {
              &title, &memoryText, &aboutText, &voicesNote, &libraryList, &addButton, &removeButton, &closeButton,
-             &stealFade, &resetRrButton, &tooltipsButton })
+             &importButton, &addSoundsButton, &reimportButton, &convertButton, &renameButton, &relocateButton,
+             &reportButton, &stealFade, &resetRrButton, &tooltipsButton })
         addAndMakeVisible (comp);
 
     libraryList.setModel (this);
-    libraryList.setRowHeight (22);
+    libraryList.setRowHeight (36);
     libraryList.setTitle (strings::libraries);
-    addButton.setTooltip (strings::tipOpenLibrary);
+    addButton.setTooltip (strings::tipLibAddExisting);
+    importButton.setTooltip (strings::tipImport);
+    addSoundsButton.setTooltip (strings::tipLibAddSounds);
+    reimportButton.setTooltip (strings::tipLibReimport);
+    convertButton.setTooltip (strings::tipLibConvert);
+    renameButton.setTooltip (strings::tipLibRename);
+    relocateButton.setTooltip (strings::tipLibRelocate);
+    reportButton.setTooltip (strings::tipLibReport);
+    importButton.onClick = [this]
+    {
+        if (context.startImport != nullptr)
+            context.startImport ({});
+    };
+    auto manage = [this] (EditorContext::LibraryAction action)
+    {
+        if (const auto* entry = selectedLibrary(); entry != nullptr && context.manageLibrary != nullptr)
+            context.manageLibrary (entry->libraryId, action);
+    };
+    addSoundsButton.onClick = [manage] { manage (EditorContext::LibraryAction::addSounds); };
+    reimportButton.onClick = [manage] { manage (EditorContext::LibraryAction::reimport); };
+    convertButton.onClick = [manage] { manage (EditorContext::LibraryAction::convert); };
+    renameButton.onClick = [this]
+    {
+        if (const auto* entry = selectedLibrary())
+            dialogs::askForText (this, strings::libRenameTitle, {}, { strings::namePrompt }, { entry->name },
+                                 [this, id = entry->libraryId] (const juce::StringArray& values)
+                                 {
+                                     if (const auto r = context.registry.rename (id, values[0]);
+                                         r.failed() && context.showMessage)
+                                         context.showMessage (r.getErrorMessage());
+                                 });
+    };
+    relocateButton.onClick = [this]
+    {
+        const auto* entry = selectedLibrary();
+        if (entry == nullptr)
+            return;
+        chooser = std::make_unique<juce::FileChooser> (strings::tipLibRelocate, juce::File (entry->sourceFolders[0]));
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                              [safe = juce::Component::SafePointer<SettingsPanel> (this),
+                               id = entry->libraryId] (const juce::FileChooser& fc)
+                              {
+                                  if (safe == nullptr || ! fc.getResult().isDirectory())
+                                      return;
+                                  // The recordings moved: import them again from the new folder (the manifests follow).
+                                  safe->context.registry.setSourceFolder (id, fc.getResult());
+                                  if (safe->context.manageLibrary != nullptr)
+                                      safe->context.manageLibrary (id, EditorContext::LibraryAction::reimport);
+                              });
+    };
+    reportButton.onClick = [this]
+    {
+        if (const auto* entry = selectedLibrary())
+        {
+            const auto report = entry->root.getChildFile ("import-report.html");
+            if (report.existsAsFile())
+                report.startAsProcess();
+            else if (context.showMessage != nullptr)
+                context.showMessage (strings::libNoReport);
+        }
+    };
     addButton.onClick = [this]
     {
         chooser = std::make_unique<juce::FileChooser> (strings::openLibrary);
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
                               [safe = juce::Component::SafePointer<SettingsPanel> (this)] (const juce::FileChooser& fc)
                               {
-                                  if (safe != nullptr && fc.getResult().isDirectory())
-                                      safe->context.settings.update (
-                                          [path = fc.getResult().getFullPathName()] (state::SettingsData& d)
-                                          { d.libraryFolders.addIfNotAlreadyThere (path); });
+                                  if (safe == nullptr || ! fc.getResult().isDirectory())
+                                      return;
+                                  if (const auto r = safe->context.registry.addOrUpdate (fc.getResult());
+                                      r.failed() && safe->context.showMessage != nullptr)
+                                      safe->context.showMessage (r.getErrorMessage());
                               });
     };
-    removeButton.setTooltip (strings::tipRemoveLibrary);
+    removeButton.setTooltip (strings::tipLibRemove);
     removeButton.onClick = [this]
     {
-        const auto row = libraryList.getSelectedRow();
-        if (juce::isPositiveAndBelow (row, folders.size()))
-            context.settings.update ([folder = folders[row]] (state::SettingsData& d)
-                                     { d.libraryFolders.removeString (folder); });
+        if (const auto* entry = selectedLibrary())
+            removeLibrary (*entry);
     };
     closeButton.onClick = [this]
     {
@@ -201,7 +262,7 @@ SettingsPanel::~SettingsPanel()
 void SettingsPanel::refresh()
 {
     const auto s = context.settings.get();
-    folders = s.libraryFolders;
+    entries = context.registry.getEntries();
     libraryList.updateContent();
     libraryList.repaint();
     for (auto* box :
@@ -227,17 +288,60 @@ void SettingsPanel::visibilityChanged()
 
 int SettingsPanel::getNumRows()
 {
-    return folders.size();
+    return static_cast<int> (entries.size());
 }
 
 void SettingsPanel::paintListBoxItem (int row, juce::Graphics& g, int width, int height, bool selected)
 {
+    if (! juce::isPositiveAndBelow (row, static_cast<int> (entries.size())))
+        return;
+    const auto& e = entries[static_cast<size_t> (row)];
     if (selected)
         g.fillAll (theme::accent.withAlpha (0.25f));
-    const juce::File folder (folders[row]);
-    g.setColour (folder.isDirectory() ? theme::textPrimary : theme::error);
-    g.setFont (theme::font (theme::textBody));
-    g.drawText (folders[row], 6, 0, width - 12, height, juce::Justification::centredLeft, true);
+    g.setColour (e.online ? theme::textPrimary : theme::textSecondary);
+    g.setFont (theme::font (theme::textBody, true));
+    g.drawText (e.name + (e.online ? juce::String() : juce::String (" ") + strings::offline), 6, 2, width - 12,
+                height / 2, juce::Justification::centredLeft, true);
+    g.setColour (theme::textSecondary);
+    g.setFont (theme::font (theme::textSmall));
+    g.drawText (e.describe() + juce::String::fromUTF8 (" \xc2\xb7 ") + e.root.getFullPathName(), 6, height / 2,
+                width - 12, height / 2 - 2, juce::Justification::centredLeft, true);
+}
+
+const library::RegistryEntry* SettingsPanel::selectedLibrary() const
+{
+    const auto row = libraryList.getSelectedRow();
+    return juce::isPositiveAndBelow (row, static_cast<int> (entries.size())) ? &entries[static_cast<size_t> (row)]
+                                                                             : nullptr;
+}
+
+void SettingsPanel::removeLibrary (const library::RegistryEntry& entry)
+{
+    // LIB-21: confirm, naming the pads that use it; the folder only after a second confirmation, never the recordings.
+    juce::StringArray pads;
+    for (int p = 0; p < 16; ++p)
+        if (context.kit.getPadProperty (p, state::kitIds::libraryId).toString() == entry.libraryId)
+            pads.add (context.padName (p));
+    auto message = juce::String (strings::libRemovePrompt);
+    if (! pads.isEmpty())
+        message << "\n\n" << strings::libUsedBy << pads.joinIntoString (", ");
+    dialogs::confirm (this, strings::libRemoveTitle, message, strings::remove,
+                      [this, entry]
+                      {
+                          context.registry.remove (entry.libraryId);
+                          // Never offer to delete a folder that is (or is inside, or contains) the recordings.
+                          bool holdsSources = false;
+                          for (const auto& source : entry.sourceFolders)
+                          {
+                              const juce::File s (source);
+                              holdsSources = holdsSources || s == entry.root || s.isAChildOf (entry.root) ||
+                                             entry.root.isAChildOf (s);
+                          }
+                          if (holdsSources || ! entry.root.isDirectory())
+                              return;
+                          dialogs::confirm (this, strings::libDeleteTitle, strings::libDeletePrompt, strings::libDelete,
+                                            [root = entry.root] { root.deleteRecursively(); });
+                      });
 }
 
 juce::Rectangle<int> SettingsPanel::panelBounds() const
@@ -269,11 +373,18 @@ void SettingsPanel::resized()
     auto right = columns;
 
     librariesTitle.setBounds (left.removeFromTop (22));
-    libraryList.setBounds (left.removeFromTop (110));
+    libraryList.setBounds (left.removeFromTop (150));
     left.removeFromTop (4);
-    auto buttons = left.removeFromTop (24);
-    addButton.setBounds (buttons.removeFromLeft (buttons.getWidth() * 3 / 5).withTrimmedRight (2));
-    removeButton.setBounds (buttons.withTrimmedLeft (2));
+    for (const auto& row : { std::array<juce::Component*, 3> { &importButton, &addButton, &addSoundsButton },
+                             std::array<juce::Component*, 3> { &reimportButton, &convertButton, &relocateButton },
+                             std::array<juce::Component*, 3> { &renameButton, &reportButton, &removeButton } })
+    {
+        auto buttons = left.removeFromTop (24);
+        const auto w = buttons.getWidth() / 3;
+        for (auto* b : row)
+            b->setBounds (buttons.removeFromLeft (w).reduced (1, 0));
+        left.removeFromTop (3);
+    }
     left.removeFromTop (12);
     memoryTitle.setBounds (left.removeFromTop (22));
     memoryText.setBounds (left.removeFromTop (22));

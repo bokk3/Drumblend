@@ -58,6 +58,7 @@ set(DRUMBLEND_LIBRARY_SOURCES
     source/library/LibraryModel.cpp
     source/library/ManifestJson.cpp
     source/library/SafeNames.cpp
+    source/library/LibraryRegistry.cpp
     source/dsp/AnalysisDsp.cpp
     source/dsp/LagEstimator.cpp
     source/dsp/OfflineResampler.cpp
@@ -74,6 +75,7 @@ set(DRUMBLEND_LIBRARY_SOURCES
     source/import/LibraryWriter.cpp
     source/import/ImportReport.cpp
     source/import/Importer.cpp
+    source/import/ImportSession.cpp
     source/import/DemoLibrary.cpp)
 
 add_library(drumblend_library INTERFACE)
@@ -123,7 +125,9 @@ set(DRUMBLEND_CORE_SOURCES
     source/gui/AlignView.cpp
     source/gui/BrowserView.cpp
     source/gui/SettingsPanel.cpp
-    source/gui/Dialogs.cpp)
+    source/gui/Dialogs.cpp
+    source/gui/ImportWizard.cpp
+    source/gui/WizardPages.cpp)
 
 add_library(drumblend_core INTERFACE)
 target_sources(drumblend_core INTERFACE ${DRUMBLEND_CORE_SOURCES})
@@ -214,6 +218,7 @@ if(DRUMBLEND_BUILD_TESTS)
         tests/GuiTests.cpp
         tests/PreviewTests.cpp
         tests/StateTests.cpp
+        tests/LibraryTests.cpp
         tests/AllocationCounter.cpp)
 
     juce_add_console_app(DrumBlendTests PRODUCT_NAME "DrumBlendTests")

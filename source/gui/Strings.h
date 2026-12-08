@@ -54,9 +54,9 @@ inline constexpr const char* tipBrowse = "Open the Browser to choose a sound for
 inline constexpr const char* noSoundOnPad = "No sound on this pad. Drag one here from the Browser, or click Browse.";
 inline constexpr const char* emptyKitTitle = "Import your recordings";
 inline constexpr const char* emptyKitText =
-    "DrumBlend plays your own multi-mic drum recordings. You need a folder with one audio file per mic per hit. "
-    "Import it with the drumblend-import tool (the built-in import wizard follows), then open the library folder in "
-    "the Browser.";
+    "DrumBlend plays your own multi-mic drum recordings. All you need is a folder with one audio file per microphone "
+    "per hit. The import reads the names, checks the recordings and builds a library; you can also drop the folder "
+    "anywhere on this window.";
 inline constexpr const char* openLibrary = "Open library folder...";
 inline constexpr const char* tipOpenLibrary = "Choose a DrumBlend library folder (made by the import)";
 
@@ -361,4 +361,183 @@ inline constexpr const char* notesField = "Notes";
 inline constexpr const char* channelField = "Channel";
 inline constexpr const char* menuLocateLibrary = "Locate library...";
 inline constexpr const char* tipLocateLibrary = "Point to the folder of a moved or re-imported library";
+
+// Library manager (M5b, §6.13)
+inline constexpr const char* importRecordings = "Import your recordings...";
+inline constexpr const char* importButton = "Import...";
+inline constexpr const char* tipImport = "Import a folder of recordings as a new library";
+inline constexpr const char* offline = "(offline)";
+inline constexpr const char* libAddExisting = "Add existing...";
+inline constexpr const char* tipLibAddExisting = "Add a library folder made earlier (or on another computer)";
+inline constexpr const char* libAddSounds = "Add sounds...";
+inline constexpr const char* tipLibAddSounds = "Import more recordings into this library (same mics)";
+inline constexpr const char* libReimport = "Re-import";
+inline constexpr const char* tipLibReimport =
+    "Import the same recordings again; only changed sounds are analysed again";
+inline constexpr const char* libConvert = "Convert...";
+inline constexpr const char* tipLibConvert =
+    "Switch between using the recordings in place and copying them into the library";
+inline constexpr const char* libRename = "Rename...";
+inline constexpr const char* tipLibRename = "Rename this library";
+inline constexpr const char* libRelocate = "Relocate source...";
+inline constexpr const char* tipLibRelocate = "The recordings moved: point to their new folder";
+inline constexpr const char* libReport = "Report";
+inline constexpr const char* tipLibReport = "Open the import report of this library";
+inline constexpr const char* libRemove = "Remove...";
+inline constexpr const char* tipLibRemove = "Remove this library from the list (your recordings are never deleted)";
+inline constexpr const char* libRenameTitle = "Rename library";
+inline constexpr const char* libRemoveTitle = "Remove library?";
+inline constexpr const char* libRemovePrompt =
+    "Remove it from the list of libraries. Your recordings are never deleted.";
+inline constexpr const char* libUsedBy = "Pads in this kit that use it: ";
+inline constexpr const char* libDeleteTitle = "Also delete the library folder?";
+inline constexpr const char* libDeletePrompt =
+    "The library folder holds the library's analysis files and, for a consolidated library, its copied audio. "
+    "Your original recordings are not touched. This cannot be undone.";
+inline constexpr const char* libDelete = "Delete folder";
+inline constexpr const char* libNoSource = "The folder of the recordings is not known; use Relocate source first.";
+inline constexpr const char* libNoReport = "This library has no import report.";
+inline constexpr const char* remove = "Remove";
+
+// Import Wizard (M5b, §14.4.7)
+inline constexpr const char* wizardTitle = "IMPORT";
+inline constexpr const char* stepSource = "Source";
+inline constexpr const char* stepMap = "Map";
+inline constexpr const char* stepMics = "Mics";
+inline constexpr const char* stepLayers = "Layers";
+inline constexpr const char* stepValidate = "Validate";
+inline constexpr const char* stepAnalyse = "Analyse";
+inline constexpr const char* stepReview = "Review";
+inline constexpr const char* stepWrite = "Write";
+inline constexpr const char* back = "Back";
+inline constexpr const char* next = "Next";
+inline constexpr const char* tipCancelImport = "Close the import (you can save the session to continue later)";
+inline constexpr const char* chooseSource = "Choose folder...";
+inline constexpr const char* tipChooseSource = "The folder with your recordings: one audio file per mic per hit";
+inline constexpr const char* sourceIntro =
+    "Choose the folder with your recordings: one audio file (WAV, AIFF or FLAC) per microphone per hit. "
+    "Sub-folders are included. Your files are never changed.";
+inline constexpr const char* resumeSession = "Resume session...";
+inline constexpr const char* tipResumeSession = "Continue an import you saved earlier";
+inline constexpr const char* libraryNameLabel = "Library name";
+inline constexpr const char* namingLabel = "Naming";
+inline constexpr const char* tipNamingPreset = "Common naming schemes; the Map step shows how each file is read";
+inline constexpr const char* detected = "Detected: ";
+inline constexpr const char* confidence = "confidence";
+inline constexpr const char* quickImport = "Import with recommended settings";
+inline constexpr const char* tipQuickImport = "The naming was recognised and nothing needs a decision: import now";
+inline constexpr const char* filesFound = " audio files";
+inline constexpr const char* filesUnsupported = " files not imported";
+inline constexpr const char* checking = "Checking...";
+inline constexpr const char* patternLabel = "Pattern";
+inline constexpr const char* tipPattern = "How file names are read: {sound} {mic} {layer} {rr} {category} {ignore}, "
+                                          "\"*\" for anything; start with re: for a regular expression";
+inline constexpr const char* tipToken = "Insert this token into the pattern";
+inline constexpr const char* mapped = " of the files are read";
+inline constexpr const char* notMapped = "not read";
+inline constexpr const char* assignSelected = "Assign selected...";
+inline constexpr const char* tipAssign = "Set sound, mic, layer or take of the selected files by hand (empty = keep)";
+inline constexpr const char* clearAssignment = "Clear assignment";
+inline constexpr const char* tipClearAssignment = "Read the selected files with the pattern again";
+inline constexpr const char* assignTitle = "Assign files";
+inline constexpr const char* columnFile = "File";
+inline constexpr const char* columnSound = "Sound";
+inline constexpr const char* columnMic = "Mic";
+inline constexpr const char* columnLayer = "Layer";
+inline constexpr const char* columnTake = "Take";
+inline constexpr const char* tokensTitle = "Mic names in the files";
+inline constexpr const char* micsTitle = "Microphones";
+inline constexpr const char* tipTokenTarget = "Which microphone these files are (several names can be one mic)";
+inline constexpr const char* newMic = "(new mic)";
+inline constexpr const char* excluded = "(not imported)";
+inline constexpr const char* tipMicInclude = "Import this mic";
+inline constexpr const char* tipMicId =
+    "Stable ID of the mic (lowercase); the same ID in two libraries is the same mic";
+inline constexpr const char* tipMicName = "Display name";
+inline constexpr const char* tipMicShort = "Short name for mixer strips (3-4 letters)";
+inline constexpr const char* tipMicKind = "Close, overhead, room or other";
+inline constexpr const char* tipMicWeight = "Share of this mic in a new pad's blend";
+inline constexpr const char* tipMicReference = "The mic the others are timed against (usually the closest one)";
+inline constexpr const char* tipMicColour = "Colour of this mic everywhere";
+inline constexpr const char* tipMicUp = "Move up (the order of the mixer and blend)";
+inline constexpr const char* tipStereoPair = "Left and right files of one stereo mic";
+inline constexpr const char* referenceAuto = "Reference: the earliest mic";
+inline constexpr const char* mapToExisting = "Same mics as";
+inline constexpr const char* tipMapToExisting =
+    "Use the mic IDs of a library you imported before, so kits can mix sounds "
+    "from both";
+inline constexpr const char* none = "(none)";
+inline constexpr const char* resuggestMics = "Suggest again";
+inline constexpr const char* tipResuggestMics = "Make a fresh mic setup from the names in the files";
+inline constexpr const char* layerSource = "Velocity layers from";
+inline constexpr const char* layerFromToken = "File names";
+inline constexpr const char* layerFromLoudness = "Loudness";
+inline constexpr const char* tipLayerSource = "Read the layer from the names, or sort the hits into layers by how loud "
+                                              "they are";
+inline constexpr const char* dynamicNames = "Dynamics words";
+inline constexpr const char* tipDynamicNames = "Words for dynamics in the names, softest first (e.g. pp p mp mf f ff)";
+inline constexpr const char* clusters = "Layers (0 = automatic)";
+inline constexpr const char* tipClusters = "How many layers to make from loudness";
+inline constexpr const char* rangesLabel = "Velocity ranges";
+inline constexpr const char* tipRanges = "How the 1-127 velocity range is divided between the layers";
+inline constexpr const char* rangeLoudness = "By loudness";
+inline constexpr const char* rangeEqual = "Equal";
+inline constexpr const char* rangeToken = "From the names";
+inline constexpr const char* maxTakes = "Takes per layer (max)";
+inline constexpr const char* tipMaxTakes = "Round robins kept per layer (1-16)";
+inline constexpr const char* columnHits = "Hits";
+inline constexpr const char* analysing = "Analysing...";
+inline constexpr const char* runAgain = "Check again";
+inline constexpr const char* tipRunAgain = "Run the checks again with your decisions";
+inline constexpr const char* applyRecommended = "Apply recommended fixes";
+inline constexpr const char* tipApplyRecommended =
+    "Use the recommended fix for every warning (errors need your choice)";
+inline constexpr const char* noIssues = "No problems found.";
+inline constexpr const char* blockingIssues = " need a decision before writing";
+inline constexpr const char* tipIssueAction = "What to do about this";
+inline constexpr const char* showSound = "Show sound";
+inline constexpr const char* tipShowSound = "Open this sound in Review";
+inline constexpr const char* acknowledge = "accept";
+inline constexpr const char* soundsLabel = "SOUNDS";
+inline constexpr const char* playHit = "Play hit";
+inline constexpr const char* tipPlayHit = "Play this take with the measured settings";
+inline constexpr const char* soloMicLabel = "Mic";
+inline constexpr const char* trimLabel = "Trim";
+inline constexpr const char* offsetLabel = "Offset";
+inline constexpr const char* polarityLabel = "Polarity";
+inline constexpr const char* tipReviewTrim = "Level correction of this mic for this sound (dB)";
+inline constexpr const char* tipReviewOffset = "Timing of this mic against the reference (samples)";
+inline constexpr const char* tipReviewPolarity = "Invert this mic";
+inline constexpr const char* resetSound = "Undo my changes";
+inline constexpr const char* tipResetSound = "Back to the measured values for this sound";
+inline constexpr const char* availability = "Mics per sound";
+inline constexpr const char* outputModeLabel = "Output";
+inline constexpr const char* outputReference = "Use the recordings where they are";
+inline constexpr const char* outputConsolidate = "Copy into the library folder";
+inline constexpr const char* tipOutputMode = "In place is fastest but the recordings must stay where they are. Copying "
+                                             "keeps the library together (e.g. on a removable drive).";
+inline constexpr const char* targetFolder = "Library folder";
+inline constexpr const char* tipTargetFolder = "Where the library is written";
+inline constexpr const char* chooseTarget = "Change...";
+inline constexpr const char* sampleRateLabel = "Sample rate";
+inline constexpr const char* keepRate = "Keep";
+inline constexpr const char* tipSampleRate = "Copies can be converted to one sample rate";
+inline constexpr const char* formatNote = "24-bit WAV (32-bit float sources stay float)";
+inline constexpr const char* diskEstimate = "Disk space: ";
+inline constexpr const char* ramEstimate = "RAM with every sound loaded: ";
+inline constexpr const char* saveProfile = "Save profile...";
+inline constexpr const char* tipSaveProfile = "Save these settings to reuse for the next recording session";
+inline constexpr const char* loadProfile = "Load profile...";
+inline constexpr const char* tipLoadProfile = "Use the settings of an earlier import";
+inline constexpr const char* startImport = "Start";
+inline constexpr const char* tipStartImport = "Write the library";
+inline constexpr const char* writing = "Writing...";
+inline constexpr const char* written = "The library is ready.";
+inline constexpr const char* openReport = "Open report";
+inline constexpr const char* done = "Done";
+inline constexpr const char* saveSessionTitle = "Save the import?";
+inline constexpr const char* saveSessionPrompt = "Save this import session to continue it later?";
+inline constexpr const char* saveSession = "Save session";
+inline constexpr const char* discard = "Close without saving";
+inline constexpr const char* dropToImport = "Drop the folder to import it";
 } // namespace drumblend::strings

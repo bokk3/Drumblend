@@ -154,8 +154,8 @@ KitView::KitView (EditorContext& c)
     emptyButton.setTooltip (strings::tipOpenLibrary);
     emptyButton.onClick = [this]
     {
-        if (context.showView != nullptr)
-            context.showView (View::browser);
+        if (context.startImport != nullptr)
+            context.startImport ({}); // GUI-57: the wizard
     };
     addChildComponent (emptyTitle);
     addChildComponent (emptyText);
@@ -307,7 +307,7 @@ void KitView::kitChanged()
     bool anySound = false;
     for (int p = 0; p < 16 && ! anySound; ++p)
         anySound = context.kit.getPadProperty (p, state::kitIds::soundId).toString().isNotEmpty();
-    const auto empty = ! anySound && context.settings.get().libraryFolders.isEmpty();
+    const auto empty = ! anySound && context.registry.getEntries().empty();
     if (empty != kitEmpty)
     {
         kitEmpty = empty;

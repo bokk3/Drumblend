@@ -24,7 +24,7 @@ A multi-mic drum sampler plug-in built with JUCE. Users import their own drum re
 | M6 State & workflow | ✅ done (awaiting host checks) | Full state save/restore with migrations, kit / mix / blend presets and starter kits, undo/redo, MIDI learn, missing-library relink |
 | M5b Import Wizard & libraries | ✅ done (awaiting hallway test) | Eight-step wizard with auto-detect, quick path, loudness scatter & layer templates, drag-drop mics, review per-hit corrections, post-import mic metadata editing, library registry and manager, live updates across instances, damaged-file and naming robustness |
 | M7 Memory & edge cases | ✅ done (awaiting Logic / FL host checks) | Float32 / Int24 / Int16 TPDF RAM storage, exact pre-load estimates, process-wide shared sample cache and budget, over-budget dialog & headless policies, allocation-failure & MEM-09 fallbacks, page prefaulting, changed/corrupt file flags, manual mic purge, trigger-prioritised loading |
-| M8 Release | planned | Hardening, installers, signing & notarisation |
+| M8 Hardening & release | ✅ packaging & manual done (awaiting branding, signing certs & host sign-off) | Windows Inno Setup & macOS Universal `.pkg` installers (INS-01/02), CI release signing/notarisation hooks, user manual & third-party notices, CPU benchmark verified |
 
 The macOS build, AU validation (auval) and pluginval pass in CI. Not verified yet: Logic and FL Studio by hand, and imports of real client recordings. See [`docs/HOST_TESTS.md`](docs/HOST_TESTS.md).
 
@@ -35,11 +35,13 @@ The macOS build, AU validation (auval) and pluginval pass in CI. Not verified ye
 | Document | For |
 |---|---|
 | [`SPEC.md`](SPEC.md) | The full product and build specification (requirements with IDs like `IMP-04`, `QA-02`) |
+| [`docs/MANUAL.md`](docs/MANUAL.md) | End-user manual & quick-start guide (install, import, kit/mixer/align, multi-out, memory & purge) |
 | [`docs/IMPORT.md`](docs/IMPORT.md) | How importing works: naming patterns, mics, velocity layers, every check and fix, profiles, output |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Code structure, build targets, data flow, threading, tests |
 | [`docs/SCREENSHOTS.md`](docs/SCREENSHOTS.md) | Every view of the editor, rendered by the test suite |
 | [`docs/DECISIONS.md`](docs/DECISIONS.md) | Decisions taken where the spec was silent or had to change |
 | [`docs/HOST_TESTS.md`](docs/HOST_TESTS.md) | Manual DAW test checklist and log |
+| [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) | Third-party component licences (JUCE, VST3 SDK, Catch2) |
 
 ## Quick start
 

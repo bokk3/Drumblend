@@ -112,6 +112,76 @@ jobs:
           auval -v aumu "${AU_SUBTYPE}" "${AU_MANUFACTURER}"
           ./pluginval.app/Contents/MacOS/pluginval --strictness-level 10 --skip-gui-tests --validate ~/Library/Audio/Plug-Ins/Components/${PLUGIN_NAME}.component
 
+      - name: Package Windows installer (release tags)
+        if: runner.os == 'Windows' && env.RELEASE_BUILD == 'true'
+        shell: pwsh
+        env:
+          WIN_CERT_PFX_BASE64: ${{ secrets.WIN_CERT_PFX_BASE64 }}
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          $pfxPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+          $canSign = -not [string]::IsNullOrEmpty($env:WIN_CERT_PFX_BASE64) -and -not [string]::IsNullOrEmpty($env:WIN_CERT_PASSWORD)
+          if ($canSign) {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WIN_CERT_PFX_BASE64))
+            foreach ($bin in @(
+              "build\${{ env.PLUGIN_NAME }}_artefacts\${{ env.BUILD_TYPE }}\VST3\${{ env.PLUGIN_NAME }}.vst3\Contents\x86_64-win\${{ env.PLUGIN_NAME }}.vst3",
+              "build\${{ env.PLUGIN_NAME }}_artefacts\${{ env.BUILD_TYPE }}\Standalone\${{ env.PLUGIN_NAME }}.exe",
+              "build\drumblend-import_artefacts\${{ env.BUILD_TYPE }}\drumblend-import.exe"
+            )) {
+              if (Test-Path $bin) {
+                signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfxPath /p $env:WIN_CERT_PASSWORD $bin
+              }
+            }
+          }
+          iscc "/DAppVersion=$version" "/DBuildDir=build" "/DRepoRoot=." "/DOutputDir=dist" packaging\windows\DrumBlend.iss
+          if ($canSign) {
+            Get-ChildItem dist\*.exe | ForEach-Object {
+              signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfxPath /p $env:WIN_CERT_PASSWORD $_.FullName
+            }
+            Remove-Item -Force $pfxPath
+          }
+
+      - name: Package macOS installer (release tags)
+        if: runner.os == 'macOS' && env.RELEASE_BUILD == 'true'
+        env:
+          APPLE_APP_CERT: ${{ secrets.APPLE_APP_CERT }}
+          APPLE_APP_CERT_P12_BASE64: ${{ secrets.APPLE_APP_CERT_P12_BASE64 }}
+          APPLE_APP_CERT_PASSWORD: ${{ secrets.APPLE_APP_CERT_PASSWORD }}
+          APPLE_INSTALLER_CERT: ${{ secrets.APPLE_INSTALLER_CERT }}
+          APPLE_INSTALLER_CERT_P12_BASE64: ${{ secrets.APPLE_INSTALLER_CERT_P12_BASE64 }}
+          APPLE_INSTALLER_CERT_PASSWORD: ${{ secrets.APPLE_INSTALLER_CERT_PASSWORD }}
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          KEYCHAIN="${RUNNER_TEMP}/build.keychain-db"
+          KEYCHAIN_PASS="drumblend-ci-temp"
+          if [[ -n "${APPLE_APP_CERT_P12_BASE64:-}" || -n "${APPLE_INSTALLER_CERT_P12_BASE64:-}" ]]; then
+            security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN}"
+            security set-keychain-settings -lut 21600 "${KEYCHAIN}"
+            security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN}"
+            security list-keychains -d user -s "${KEYCHAIN}" login.keychain-db
+            if [[ -n "${APPLE_APP_CERT_P12_BASE64:-}" ]]; then
+              echo "${APPLE_APP_CERT_P12_BASE64}" | base64 --decode > "${RUNNER_TEMP}/app.p12"
+              security import "${RUNNER_TEMP}/app.p12" -P "${APPLE_APP_CERT_PASSWORD:-}" -A -t cert -f pkcs12 -k "${KEYCHAIN}"
+            fi
+            if [[ -n "${APPLE_INSTALLER_CERT_P12_BASE64:-}" ]]; then
+              echo "${APPLE_INSTALLER_CERT_P12_BASE64}" | base64 --decode > "${RUNNER_TEMP}/installer.p12"
+              security import "${RUNNER_TEMP}/installer.p12" -P "${APPLE_INSTALLER_CERT_PASSWORD:-}" -A -t cert -f pkcs12 -k "${KEYCHAIN}"
+            fi
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN}"
+          fi
+          if [[ -n "${APPLE_NOTARY_KEY_BASE64:-}" ]]; then
+            echo "${APPLE_NOTARY_KEY_BASE64}" | base64 --decode > "${RUNNER_TEMP}/notary.p8"
+            export APPLE_NOTARY_KEY="${RUNNER_TEMP}/notary.p8"
+          fi
+          chmod +x packaging/macos/build_pkg.sh
+          packaging/macos/build_pkg.sh "${VERSION}" build dist
+
       - name: Upload artefacts
         uses: actions/upload-artifact@v4
         with:
@@ -121,4 +191,5 @@ jobs:
             build/${{ env.PLUGIN_NAME }}_artefacts/${{ env.BUILD_TYPE }}/AU
             build/${{ env.PLUGIN_NAME }}_artefacts/${{ env.BUILD_TYPE }}/Standalone
             build/drumblend-import_artefacts/${{ env.BUILD_TYPE }}
+            dist
           if-no-files-found: ignore

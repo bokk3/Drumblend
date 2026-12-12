@@ -383,3 +383,14 @@ Decisions taken where the spec was silent, ambiguous or had to change. Newest at
   - **Manual mic purge (`MXR-06`, `MEM-11`) & load priority (`MEM-16`):** Purging a kit mic slot in Mixer unloads that mic across all pads, zeroes its audio even under weight/VCA automation, shows a `"Purged - click"` badge, and reloads on click (with confirmation when active above 0%). Kit loads prioritize most recently triggered pads first, then pad index.
 - Spec refs: ENG-24, MEM-01..16, MXR-06, T-MEM-1..6
 
+## D-0060 — M8 release packaging, signing/notarisation CI contract, and manual
+- Date: 2026-12-12
+- Context: M8 requires cross-platform installers (SPEC §16.6, INS-01/02), tagged release signing/notarisation in CI (§16.4–16.5), user manual / quick-start guide, and third-party notices shipped with installers.
+- Decision:
+  - **Windows installer (`packaging/windows/DrumBlend.iss`):** Inno Setup 6 script installing VST3 to `{commoncf64}\VST3\DrumBlend.vst3`, Standalone + `drumblend-import.exe` + `MANUAL.md` + `THIRD_PARTY_NOTICES.md` to `{autopf64}\<Company>\<Product>\`. Parameterised via `/DAppName`, `/DCompanyName`, `/DAppVersion`, `/DBuildDir` so final branding (Q11) is a single change. Ships no samples (INS-01) and never deletes user AppData, Documents, libraries, presets, or recordings on uninstall (INS-02).
+  - **macOS installer (`packaging/macos/build_pkg.sh` + `uninstall.sh`):** bash 3.2-compatible script building component packages for AU, VST3, Standalone, and CLI into a Universal `DrumBlend-<version>-macOS.pkg` via `productbuild`. Optional `APPLE_APP_CERT`, `APPLE_INSTALLER_CERT`, and `APPLE_NOTARY_*` env vars enable hardened-runtime codesigning, installer signing, notarisation (`xcrun notarytool submit --wait`), and stapling (`xcrun stapler staple`).
+  - **CI release tags (`.github/workflows/build.yml`):** On `v*` tags (`RELEASE_BUILD == 'true'`), Windows builds the Inno Setup `.exe` (with optional Authenticode `signtool` signing when `WIN_CERT_PFX_BASE64` + `WIN_CERT_PASSWORD` secrets exist) and macOS builds the `.pkg` (with optional Apple signing/notarisation when secrets exist), uploading `dist/` alongside raw binaries. Dev/PR runs stay fast and unaffected.
+  - **User documentation & notices:** `docs/MANUAL.md` provides the complete end-user manual & quick start (including Logic Pro live-track note HOST-L03 and Logic/FL multi-out setup); `THIRD_PARTY_NOTICES.md` documents JUCE 9, Steinberg VST3 SDK, and Catch2.
+  - **Remaining release gates (§18.4, owned by product owner):** final branding (Q11), JUCE commercial licence tier (Q20), code-signing certificates in GitHub Actions secrets, and manual host sign-off in `docs/HOST_TESTS.md`.
+- Spec refs: INS-01, INS-02, HOST-L03, §16.4..16.6, §18.4, §19
+

@@ -104,8 +104,8 @@ void LevelMeter::paint (juce::Graphics& g)
     const auto gap = area.removeFromTop (2.0f);
 
     const auto clipped = source != nullptr && source->isClipped();
-    fill (clip, clipped ? theme::meterRed : theme::bg0);
-    fill (gap, theme::bg2);
+    fill (clip, clipped ? theme::meterRed : theme::bg0.brighter (0.06f));
+    fill (gap, theme::bg1);
     fill (area, theme::bg0);
 
     const auto barWidth = (area.getWidth() - 1.0f) * 0.5f;
@@ -135,9 +135,9 @@ void LevelMeter::paint (juce::Graphics& g)
     // Ticks at 0, -6, -12, -18, -24, -36, -48 (MXR-13) and the scale: only when this part is repainted.
     if (tickArea.isEmpty() || ! g.clipRegionIntersects (tickArea.getUnion (scaleArea).toNearestInt()))
         return;
-    g.setColour (theme::bg2);
+    g.setColour (theme::bg1);
     g.fillRect (tickArea.getUnion (scaleArea).toNearestInt());
-    g.setFont (theme::font (9.0f));
+    g.setFont (theme::monoFont (8.5f));
     for (const auto db : ticks)
     {
         const auto y = std::round (area.getBottom() - dbToProportion (db) * area.getHeight());
@@ -187,23 +187,27 @@ juce::Rectangle<int> CorrelationMeter::getMovingArea() const
 
 void CorrelationMeter::paint (juce::Graphics& g)
 {
-    g.fillAll (theme::bg2);
+    g.fillAll (theme::bg1);
     auto area = getLocalBounds().toFloat();
     auto labels = area.removeFromBottom (11.0f);
     g.setColour (theme::bg0);
-    g.fillRect (area);
+    g.fillRoundedRectangle (area, 2.0f);
     g.setColour (theme::line);
-    g.drawVerticalLine (juce::roundToInt (area.getCentreX()), area.getY(), area.getBottom());
+    g.drawVerticalLine (juce::roundToInt (area.getCentreX()), area.getY() + 1.0f, area.getBottom() - 1.0f);
 
     const auto value = static_cast<float> (shown) / 100.0f;
     const auto x = area.getX() + (value + 1.0f) * 0.5f * area.getWidth();
     g.setColour (value < 0.0f ? theme::meterRed : theme::meterGreen);
-    g.fillRect (juce::Rectangle<float>::leftTopRightBottom (std::min (x, area.getCentreX()), area.getY() + 2.0f,
-                                                            std::max (x, area.getCentreX()), area.getBottom() - 2.0f));
+    g.fillRoundedRectangle (
+        juce::Rectangle<float>::leftTopRightBottom (std::min (x, area.getCentreX()), area.getY() + 2.0f,
+                                                    std::max (x, area.getCentreX()), area.getBottom() - 2.0f),
+        1.5f);
+    g.setColour (theme::line.withAlpha (0.8f));
+    g.drawRoundedRectangle (area.reduced (0.5f), 2.0f, 1.0f);
     if (! g.clipRegionIntersects (labels.toNearestInt()))
         return;
     g.setColour (theme::textSecondary);
-    g.setFont (theme::font (9.0f));
+    g.setFont (theme::monoFont (8.5f));
     g.drawText ("-1", labels, juce::Justification::centredLeft);
     g.drawText ("0", labels, juce::Justification::centred);
     g.drawText ("+1", labels, juce::Justification::centredRight);

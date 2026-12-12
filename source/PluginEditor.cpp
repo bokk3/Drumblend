@@ -92,12 +92,8 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (juce::Colours::black.withAlpha (0.55f));
-        const auto box = dialogBounds().toFloat();
-        g.setColour (theme::bg1);
-        g.fillRoundedRectangle (box, theme::radius);
-        g.setColour (theme::warning);
-        g.drawRoundedRectangle (box, theme::radius, 1.5f);
+        g.fillAll (juce::Colours::black.withAlpha (0.68f));
+        theme::drawCard (g, dialogBounds().toFloat(), theme::radius + 2.0f, true);
     }
 
     void resized() override

@@ -498,9 +498,19 @@ int BrowserView::getNumRows()
     return static_cast<int> (filtered.size());
 }
 
-void BrowserView::paintRowBackground (juce::Graphics& g, int row, int, int, bool selected)
+void BrowserView::paintRowBackground (juce::Graphics& g, int row, int width, int height, bool selected)
 {
-    g.fillAll (selected ? theme::accent.withAlpha (0.25f) : (row % 2 == 0 ? theme::bg1 : theme::bg1.brighter (0.03f)));
+    if (selected)
+    {
+        g.setColour (theme::accent.withAlpha (0.18f));
+        g.fillRect (0, 0, width, height);
+        g.setColour (theme::accent);
+        g.fillRect (0, 0, 3, height);
+    }
+    else
+    {
+        g.fillAll (row % 2 == 0 ? theme::bg1 : theme::bg1Top);
+    }
 }
 
 void BrowserView::paintCell (juce::Graphics& g, int row, int column, int width, int height, bool)
@@ -609,21 +619,23 @@ void BrowserView::paint (juce::Graphics& g)
     if (folders.isEmpty())
         return;
 
-    // Preview waveform of the last clip.
-    g.setColour (theme::bg1);
-    g.fillRoundedRectangle (waveformArea.toFloat(), 4.0f);
+    // Preview waveform of the last clip in a recessed obsidian scope well.
+    theme::drawWell (g, waveformArea.toFloat(), 6.0f);
+    g.setColour (theme::line.withAlpha (0.5f));
+    g.drawHorizontalLine (waveformArea.getCentreY(), static_cast<float> (waveformArea.getX() + 2),
+                          static_cast<float> (waveformArea.getRight() - 2));
     if (const auto clip = context.processor.getPreviews().getLastClip();
         clip != nullptr && clip->audio.getNumSamples() > 0)
     {
         const auto& audio = clip->audio;
-        const auto w = waveformArea.getWidth();
+        const auto w = waveformArea.getWidth() - 4;
         const auto mid = static_cast<float> (waveformArea.getCentreY());
-        const auto half = static_cast<float> (waveformArea.getHeight()) * 0.45f;
+        const auto half = static_cast<float> (waveformArea.getHeight()) * 0.42f;
         const auto perPixel = std::max (1, audio.getNumSamples() / std::max (1, w));
         float peak = 1.0e-6f;
         for (int ch = 0; ch < audio.getNumChannels(); ++ch)
             peak = std::max (peak, audio.getMagnitude (ch, 0, audio.getNumSamples()));
-        g.setColour (theme::accent);
+        g.setColour (theme::accentBright);
         for (int x = 0; x < w; ++x)
         {
             const auto start = x * perPixel;
@@ -631,7 +643,7 @@ void BrowserView::paint (juce::Graphics& g)
                 break;
             const auto n = std::min (perPixel, audio.getNumSamples() - start);
             const auto range = audio.findMinMax (0, start, n);
-            g.drawVerticalLine (waveformArea.getX() + x, mid - range.getEnd() / peak * half,
+            g.drawVerticalLine (waveformArea.getX() + 2 + x, mid - range.getEnd() / peak * half,
                                 mid - range.getStart() / peak * half + 1.0f);
         }
     }

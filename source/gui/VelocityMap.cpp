@@ -109,24 +109,25 @@ juce::Rectangle<float> VelocityMicMap::tagArea (const Row& row) const
 
 void VelocityMicMap::paint (juce::Graphics& g)
 {
-    g.setColour (theme::bg1);
-    g.fillRoundedRectangle (getLocalBounds().toFloat(), theme::radius);
-
     const auto area = mapArea();
     if (rows.empty())
     {
+        theme::drawWell (g, area, 6.0f);
         g.setColour (theme::textSecondary);
         g.setFont (theme::font (theme::textBody));
         g.drawFittedText (strings::noSoundOnPad, area.toNearestInt(), juce::Justification::centred, 3);
         return;
     }
 
-    // Axis 1-127 (GUI-12).
-    g.setFont (theme::font (theme::textSmall));
+    // Recessed obsidian frame around the zone rows.
+    theme::drawWell (g, area.expanded (1.0f), 6.0f);
+
+    // Axis 1-127 (GUI-12) in crisp tabular mono.
+    g.setFont (theme::monoFont (10.0f));
     for (const auto v : { 1, 32, 64, 96, 127 })
     {
         const auto y = velocityToY (static_cast<float> (v) + 0.5f);
-        g.setColour (theme::textSecondary);
+        g.setColour (theme::textSecondary.withAlpha (0.85f));
         g.drawText (juce::String (v),
                     juce::Rectangle<float> (area.getX() - axisWidth, y - 6.0f, axisWidth - 6.0f, 12.0f),
                     juce::Justification::centredRight);
@@ -139,21 +140,24 @@ void VelocityMicMap::paint (juce::Graphics& g)
     {
         const auto top = velocityToY (static_cast<float> (row.hi + 1));
         const auto bottom = velocityToY (static_cast<float> (row.lo));
-        auto r = juce::Rectangle<float> (area.getX(), top, area.getWidth(), bottom - top).reduced (0.0f, 1.0f);
-        g.setColour (theme::bg2);
-        g.fillRoundedRectangle (r, 3.0f);
+        auto r = juce::Rectangle<float> (area.getX(), top, area.getWidth(), bottom - top).reduced (1.5f, 1.5f);
+        juce::ColourGradient rowGrad (row.overridden ? theme::bg2Top : theme::bg2.darker (0.12f), r.getX(), r.getY(),
+                                      row.overridden ? theme::bg2.darker (0.10f) : theme::bg1, r.getX(), r.getBottom(),
+                                      false);
+        g.setGradientFill (rowGrad);
+        g.fillRoundedRectangle (r, 4.0f);
 
-        // Name and range.
-        auto nameArea = r.removeFromLeft (nameWidth).reduced (6.0f, 0.0f);
+        // Name and velocity range.
+        auto nameArea = r.removeFromLeft (nameWidth).reduced (7.0f, 0.0f);
         g.setColour (row.enabled ? theme::textPrimary : theme::textSecondary);
-        g.setFont (theme::font (theme::textSmall, true));
+        g.setFont (theme::semiBoldFont (theme::textSmall));
         const auto small = r.getHeight() < 26.0f;
         g.drawText (row.name, nameArea.withHeight (small ? r.getHeight() : r.getHeight() * 0.55f),
                     small ? juce::Justification::centredLeft : juce::Justification::bottomLeft, true);
         if (! small)
         {
             g.setColour (theme::textSecondary);
-            g.setFont (theme::font (theme::textSmall));
+            g.setFont (theme::monoFont (10.0f));
             g.drawText (juce::String (row.lo) + juce::String::fromUTF8 ("\xe2\x80\x93") + juce::String (row.hi),
                         nameArea.withTrimmedTop (r.getHeight() * 0.55f), juce::Justification::topLeft);
         }
@@ -162,14 +166,32 @@ void VelocityMicMap::paint (juce::Graphics& g)
                 g, juce::Rectangle<float> (10.0f, 12.0f).withCentre ({ nameArea.getRight() - 6.0f, r.getCentreY() }),
                 theme::accent);
 
-        // Tag: inherit / override (click toggles).
+        // Tag: override amber pill / inherit muted text.
         auto tag = r.removeFromRight (tagWidth);
-        g.setColour (row.overridden ? theme::accent : theme::textSecondary);
-        g.setFont (theme::font (theme::textSmall));
-        g.drawText (row.overridden ? strings::overrideTag : strings::inheritTag, tag, juce::Justification::centred);
+        if (row.overridden)
+        {
+            const auto pill = tag.withSizeKeepingCentre (std::min (54.0f, tag.getWidth() - 6.0f), 17.0f);
+            g.setColour (theme::accent.withAlpha (0.16f));
+            g.fillRoundedRectangle (pill, 8.5f);
+            g.setColour (theme::accent.withAlpha (0.7f));
+            g.drawRoundedRectangle (pill, 8.5f, 1.0f);
+            g.setColour (theme::accentBright);
+            g.setFont (theme::semiBoldFont (10.0f));
+            g.drawText (strings::overrideTag, pill, juce::Justification::centred);
+        }
+        else
+        {
+            g.setColour (theme::textSecondary.withAlpha (0.8f));
+            g.setFont (theme::font (10.5f));
+            g.drawText (strings::inheritTag, tag, juce::Justification::centred);
+        }
 
-        // Stacked blend bar (GUI-13): inherited rows dimmed.
-        auto bar = r.reduced (4.0f, std::min (6.0f, r.getHeight() * 0.2f));
+        // Stacked blend bar (GUI-13): rounded container with gradient-sheen segments.
+        auto bar = r.reduced (4.0f, std::min (6.0f, r.getHeight() * 0.18f));
+        g.saveState();
+        juce::Path barClip;
+        barClip.addRoundedRectangle (bar, 4.0f);
+        g.reduceClipRegion (barClip);
         auto x = bar.getX();
         for (int slot = 0; slot < 8; ++slot)
         {
@@ -178,64 +200,85 @@ void VelocityMicMap::paint (juce::Graphics& g)
                 continue;
             const auto w = share * bar.getWidth();
             const auto segment = juce::Rectangle<float> (x, bar.getY(), w, bar.getHeight());
-            g.setColour (context.micColour (slot).withAlpha (row.overridden ? 0.95f : 0.45f));
+            const auto baseCol = context.micColour (slot).withAlpha (row.overridden ? 0.94f : 0.48f);
+            juce::ColourGradient segGrad (baseCol.brighter (0.12f), segment.getX(), segment.getY(),
+                                          baseCol.darker (0.12f), segment.getX(), segment.getBottom(), false);
+            g.setGradientFill (segGrad);
             g.fillRect (segment);
-            if (w >= 34.0f && bar.getHeight() >= 10.0f)
+            if (x > bar.getX() + 0.5f)
             {
-                g.setColour (theme::onAccent);
-                g.setFont (theme::font (theme::textSmall));
+                g.setColour (theme::bg0.withAlpha (0.75f));
+                g.drawVerticalLine (juce::roundToInt (x), bar.getY(), bar.getBottom());
+            }
+            if (w >= 38.0f && bar.getHeight() >= 11.0f)
+            {
+                g.setColour (row.overridden ? theme::onAccent : theme::textPrimary.withAlpha (0.9f));
+                g.setFont (theme::monoFont (10.0f, true));
                 g.drawText (slots[static_cast<size_t> (slot)].shortName + " " +
                                 juce::String (juce::roundToInt (share * 100.0f)) + "%",
                             segment.reduced (2.0f, 0.0f), juce::Justification::centred, true);
             }
             x += w;
         }
+        g.restoreState();
+        g.setColour (theme::bg0.withAlpha (0.6f));
+        g.drawRoundedRectangle (bar, 4.0f, 1.0f);
 
-        const auto full = juce::Rectangle<float> (area.getX(), top, area.getWidth(), bottom - top).reduced (0.0f, 1.0f);
+        const auto full = juce::Rectangle<float> (area.getX(), top, area.getWidth(), bottom - top).reduced (1.5f, 1.5f);
         if (! row.enabled)
         {
             // GUI-15: disabled layers are hatched.
             g.saveState();
             g.reduceClipRegion (full.toNearestInt());
-            g.setColour (theme::bg0.withAlpha (0.7f));
+            g.setColour (theme::bg0.withAlpha (0.72f));
             for (auto hx = full.getX() - full.getHeight(); hx < full.getRight(); hx += 8.0f)
                 g.drawLine (hx, full.getBottom(), hx + full.getHeight(), full.getY(), 2.0f);
             g.restoreState();
         }
         if (row.layer == lastLayer && context.getLayerFlash (context.getSelectedPad()) > 0.0f)
         {
-            g.setColour (theme::accent.withAlpha (0.35f * context.getLayerFlash (context.getSelectedPad())));
-            g.fillRoundedRectangle (full, 3.0f);
+            g.setColour (theme::accent.withAlpha (0.30f * context.getLayerFlash (context.getSelectedPad())));
+            g.fillRoundedRectangle (full, 4.0f);
         }
         if (row.layer == editLayer)
         {
-            g.setColour (theme::accent);
-            g.drawRoundedRectangle (full, 3.0f, 2.0f);
+            g.setColour (theme::accent.withAlpha (0.25f));
+            g.drawRoundedRectangle (full.expanded (0.5f), 4.5f, 2.5f);
+            g.setColour (theme::accentBright);
+            g.drawRoundedRectangle (full, 4.0f, 1.6f);
         }
     }
 
-    // Boundaries (draggable).
+    // Draggable zone boundaries.
     for (size_t i = 0; i + 1 < rows.size(); ++i)
     {
         const auto y = velocityToY (static_cast<float> (rows[i].lo));
-        g.setColour (static_cast<int> (i) == hoverBoundary || static_cast<int> (i) == dragBoundary ? theme::accent
-                                                                                                   : theme::line);
-        g.fillRect (area.getX(), y - 1.0f, area.getWidth(), 2.0f);
+        const auto active = static_cast<int> (i) == hoverBoundary || static_cast<int> (i) == dragBoundary;
+        g.setColour (active ? theme::accentBright : theme::line.withAlpha (0.9f));
+        g.fillRect (area.getX() + 1.0f, y - (active ? 1.0f : 0.5f), area.getWidth() - 2.0f, active ? 2.0f : 1.0f);
     }
 
-    // Live velocity marker (GUI-15).
+    // Live luminous velocity needle + mono velocity readout pill (GUI-15).
     if (shownMarker > 0.0f)
     {
         const auto y = velocityToY (shownMarker + 0.5f);
+        g.setColour (theme::accentBright.withAlpha (0.28f));
+        g.fillRect (area.getX(), y - 2.0f, area.getWidth(), 4.0f);
         g.setColour (theme::textPrimary);
         g.drawHorizontalLine (juce::roundToInt (y), area.getX() - 6.0f, area.getRight());
         juce::Path arrow;
-        arrow.addTriangle (area.getX() - 6.0f, y - 4.0f, area.getX() - 6.0f, y + 4.0f, area.getX(), y);
+        arrow.addTriangle (area.getX() - 7.0f, y - 4.0f, area.getX() - 7.0f, y + 4.0f, area.getX(), y);
+        g.setColour (theme::accentBright);
         g.fillPath (arrow);
-        g.setFont (theme::font (theme::textSmall, true));
-        g.drawText (juce::String (juce::roundToInt (shownMarker)),
-                    juce::Rectangle<float> (area.getRight() - tagWidth - 30.0f, y - 13.0f, 28.0f, 12.0f),
-                    juce::Justification::centredRight);
+
+        const auto pill = juce::Rectangle<float> (area.getRight() - tagWidth - 32.0f, y - 16.0f, 28.0f, 14.0f);
+        g.setColour (theme::bg0.withAlpha (0.9f));
+        g.fillRoundedRectangle (pill, 3.5f);
+        g.setColour (theme::accent.withAlpha (0.85f));
+        g.drawRoundedRectangle (pill, 3.5f, 0.9f);
+        g.setColour (theme::textPrimary);
+        g.setFont (theme::monoFont (9.5f, true));
+        g.drawText (juce::String (juce::roundToInt (shownMarker)), pill, juce::Justification::centred);
     }
 }
 
@@ -445,12 +488,14 @@ void CurveEditor::paint (juce::Graphics& g)
     const auto vMax = static_cast<int> (context.kit.getPadProperty (pad, state::kitIds::velMax));
     const auto fixed = static_cast<int> (context.kit.getPadProperty (pad, state::kitIds::fixedVelocity));
 
-    g.setColour (theme::bg0);
-    g.fillRoundedRectangle (getLocalBounds().toFloat(), 4.0f);
+    theme::drawWell (g, getLocalBounds().toFloat(), 5.0f);
     const auto a = graphArea();
-    g.setColour (theme::line);
-    g.drawRect (a, 1.0f);
-    g.drawLine (a.getX(), a.getBottom(), a.getRight(), a.getY(), 1.0f);
+
+    // Subtle 2x2 internal grid + diagonal reference.
+    g.setColour (theme::line.withAlpha (0.45f));
+    g.drawHorizontalLine (juce::roundToInt (a.getCentreY()), a.getX(), a.getRight());
+    g.drawVerticalLine (juce::roundToInt (a.getCentreX()), a.getY(), a.getBottom());
+    g.drawLine (a.getX(), a.getBottom(), a.getRight(), a.getY(), 0.8f);
 
     auto toPoint = [a] (float in, float out)
     {
@@ -458,24 +503,50 @@ void CurveEditor::paint (juce::Graphics& g)
                                    a.getBottom() - (out - 1.0f) / 126.0f * a.getHeight());
     };
     juce::Path path;
+    juce::Path fill;
     for (int v = 1; v <= 127; ++v)
     {
         const auto out = fixed > 0 ? static_cast<float> (fixed) : shape (v, curve, vMin, vMax);
         const auto p = toPoint (static_cast<float> (v), out);
         if (v == 1)
+        {
             path.startNewSubPath (p);
+            fill.startNewSubPath (a.getX(), a.getBottom());
+            fill.lineTo (p);
+        }
         else
+        {
             path.lineTo (p);
+            fill.lineTo (p);
+        }
     }
-    g.setColour (theme::accent);
-    g.strokePath (path, juce::PathStrokeType (2.0f));
+    fill.lineTo (a.getRight(), a.getBottom());
+    fill.closeSubPath();
+
+    // Soft glowing amber area under the velocity curve.
+    juce::ColourGradient areaGrad (theme::accent.withAlpha (0.24f), a.getX(), a.getY(), theme::accent.withAlpha (0.02f),
+                                   a.getX(), a.getBottom(), false);
+    g.setGradientFill (areaGrad);
+    g.fillPath (fill);
+
+    g.setColour (theme::accent.withAlpha (0.28f));
+    g.strokePath (path, juce::PathStrokeType (4.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour (theme::accentBright);
+    g.strokePath (path, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
     if (fixed <= 0)
     {
-        g.fillEllipse (juce::Rectangle<float> (8.0f, 8.0f).withCentre (toPoint (1.0f, static_cast<float> (vMin))));
-        g.fillEllipse (juce::Rectangle<float> (8.0f, 8.0f).withCentre (toPoint (127.0f, static_cast<float> (vMax))));
+        for (const auto pt : { toPoint (1.0f, static_cast<float> (vMin)), toPoint (127.0f, static_cast<float> (vMax)) })
+        {
+            theme::drawGlow (g, pt, 7.0f, theme::accent, 0.45f);
+            g.setColour (theme::accentBright);
+            g.fillEllipse (juce::Rectangle<float> (7.0f, 7.0f).withCentre (pt));
+            g.setColour (theme::bg0);
+            g.drawEllipse (juce::Rectangle<float> (7.0f, 7.0f).withCentre (pt), 1.0f);
+        }
     }
     g.setColour (theme::textSecondary);
-    g.setFont (theme::font (theme::textSmall));
+    g.setFont (theme::monoFont (10.0f));
     const auto text = fixed > 0 ? strings::fixedVelocity + juce::String (" ") + juce::String (fixed)
                                 : juce::String (juce::roundToInt (curve * 100.0f));
     g.drawText (text, a.reduced (3.0f), juce::Justification::topLeft);

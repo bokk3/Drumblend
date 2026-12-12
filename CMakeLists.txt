@@ -112,6 +112,7 @@ set(DRUMBLEND_CORE_SOURCES
     source/engine/Metering.cpp
     source/engine/DrumEngine.cpp
     source/engine/Preview.cpp
+    source/gui/Theme.cpp
     source/gui/LookAndFeel.cpp
     source/gui/Controls.cpp
     source/gui/Meters.cpp
@@ -130,10 +131,22 @@ set(DRUMBLEND_CORE_SOURCES
     source/gui/ImportWizard.cpp
     source/gui/WizardPages.cpp)
 
+juce_add_binary_data(drumblend_assets
+    HEADER_NAME DrumBlendAssets.h
+    NAMESPACE assets
+    SOURCES
+        resources/fonts/InterRegular.ttf
+        resources/fonts/InterSemiBold.ttf
+        resources/fonts/InterBold.ttf
+        resources/fonts/JetBrainsMonoRegular.ttf
+        resources/fonts/JetBrainsMonoSemiBold.ttf)
+set_target_properties(drumblend_assets PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 add_library(drumblend_core INTERFACE)
 target_sources(drumblend_core INTERFACE ${DRUMBLEND_CORE_SOURCES})
 target_link_libraries(drumblend_core INTERFACE
     drumblend_library
+    drumblend_assets
     juce::juce_audio_utils
     juce::juce_dsp)
 

@@ -350,35 +350,70 @@ void ValueControl::paint (juce::Graphics& g)
 {
     const auto enabled = isEnabled() && source != nullptr;
     const auto normalised = source != nullptr ? source->getRange().convertTo0to1 (value) : 0.0f;
-    const auto active = enabled ? colour : theme::textSecondary.withAlpha (0.5f);
+    const auto active = enabled ? colour : theme::textSecondary.withAlpha (0.45f);
     const auto text = source != nullptr && showValue ? source->toText (value) : juce::String();
     const auto t = trackArea();
     const auto focus = hasKeyboardFocus (false);
+    const auto hovered = isMouseOverOrDragging() && enabled;
 
     switch (style)
     {
         case Style::fader:
         {
-            const auto slot = juce::Rectangle<float> (t.getCentreX() - 2.0f, t.getY(), 4.0f, t.getHeight());
+            // Machined recessed fader track with flanking calibrated unity ticks.
+            const auto slot = juce::Rectangle<float> (t.getCentreX() - 2.5f, t.getY(), 5.0f, t.getHeight());
             g.setColour (theme::bg0);
-            g.fillRoundedRectangle (slot, 2.0f);
-            // Unity mark (0 dB at 75 %, MXR-15).
-            g.setColour (theme::line);
-            const auto unityY = t.getBottom() - 0.75f * t.getHeight();
-            g.drawHorizontalLine (juce::roundToInt (unityY), t.getX() + 2.0f, t.getRight() - 2.0f);
+            g.fillRoundedRectangle (slot, 2.5f);
+            g.setColour (theme::line.withAlpha (0.75f));
+            g.drawRoundedRectangle (slot, 2.5f, 0.8f);
+
+            // Calibrated scale ticks beside track; prominent unity (0 dB at 75 %, MXR-15).
+            for (const float p : { 0.15f, 0.35f, 0.55f, 0.75f, 0.90f })
+            {
+                const auto ty = t.getBottom() - p * t.getHeight();
+                const auto isUnity = juce::exactlyEqual (p, 0.75f);
+                const auto tickW = isUnity ? 7.0f : 3.5f;
+                g.setColour (isUnity ? theme::textSecondary.withAlpha (0.7f) : theme::line.withAlpha (0.7f));
+                g.drawHorizontalLine (juce::roundToInt (ty), slot.getX() - tickW - 2.0f, slot.getX() - 2.0f);
+                g.drawHorizontalLine (juce::roundToInt (ty), slot.getRight() + 2.0f, slot.getRight() + tickW + 2.0f);
+            }
+
+            // Luminous vertical level fill.
             const auto y = t.getBottom() - normalised * t.getHeight();
-            g.setColour (active.withAlpha (0.35f));
-            g.fillRoundedRectangle (slot.withTop (y), 2.0f);
-            const auto cap =
-                juce::Rectangle<float> (std::min (t.getWidth(), 28.0f), 12.0f).withCentre ({ t.getCentreX(), y });
-            g.setColour (isMouseOverOrDragging() || focus ? theme::textPrimary : theme::textPrimary.withAlpha (0.85f));
-            g.fillRoundedRectangle (cap, 3.0f);
-            g.setColour (active);
-            g.drawHorizontalLine (juce::roundToInt (y), cap.getX() + 3.0f, cap.getRight() - 3.0f);
+            if (y < slot.getBottom() - 1.0f)
+            {
+                juce::ColourGradient fillGrad (active.withAlpha (0.85f), slot.getX(), y, active.withAlpha (0.18f),
+                                               slot.getX(), slot.getBottom(), false);
+                g.setGradientFill (fillGrad);
+                g.fillRoundedRectangle (slot.withTop (y).reduced (0.8f, 0.0f), 1.8f);
+            }
+
+            // Sculpted studio fader cap with drop shadow, metallic body, specular top, and amber notch.
+            const auto cap = juce::Rectangle<float> (std::min (t.getWidth() - 2.0f, 30.0f), 14.0f)
+                                 .withCentre ({ t.getCentreX(), y });
+            g.setColour (juce::Colours::black.withAlpha (0.45f));
+            g.fillRoundedRectangle (cap.translated (0.0f, 2.0f), 3.5f);
+
+            const auto capTop = hovered || focus ? juce::Colour (0xff4a556a) : juce::Colour (0xff3c4557);
+            const auto capBot = hovered || focus ? juce::Colour (0xff2c3442) : juce::Colour (0xff232935);
+            juce::ColourGradient capGrad (capTop, cap.getX(), cap.getY(), capBot, cap.getX(), cap.getBottom(), false);
+            g.setGradientFill (capGrad);
+            g.fillRoundedRectangle (cap, 3.5f);
+
+            g.setColour (juce::Colours::white.withAlpha (0.22f));
+            g.drawHorizontalLine (juce::roundToInt (cap.getY() + 1.0f), cap.getX() + 3.0f, cap.getRight() - 3.0f);
+            g.setColour (focus ? theme::accentBright : theme::lineBright);
+            g.drawRoundedRectangle (cap, 3.5f, 1.0f);
+
+            // Luminous center indicator line across the cap.
+            theme::drawGlow (g, { cap.getCentreX(), y }, 9.0f, active, hovered ? 0.35f : 0.18f);
+            g.setColour (active.brighter (0.2f));
+            g.fillRoundedRectangle (cap.getX() + 3.5f, y - 1.0f, cap.getWidth() - 7.0f, 2.0f, 1.0f);
+
             if (text.isNotEmpty())
             {
-                g.setColour (theme::textPrimary);
-                g.setFont (theme::font (theme::textSmall));
+                g.setColour (hovered || focus ? theme::textPrimary : theme::textSecondary);
+                g.setFont (theme::monoFont (10.5f));
                 g.drawText (text, getLocalBounds().removeFromBottom (16), juce::Justification::centred);
             }
             break;
@@ -387,77 +422,129 @@ void ValueControl::paint (juce::Graphics& g)
         {
             if (label.isNotEmpty())
             {
-                g.setColour (theme::textSecondary);
+                g.setColour (hovered || focus ? theme::textPrimary : theme::textSecondary);
                 g.setFont (theme::font (theme::textSmall));
                 g.drawText (label, getLocalBounds().removeFromTop (14), juce::Justification::centred);
             }
             const auto r = t.reduced (3.0f);
+            const auto centre = r.getCentre();
+            const auto radius = r.getWidth() * 0.5f;
             const auto start = juce::MathConstants<float>::pi * 1.25f;
             const auto end = juce::MathConstants<float>::pi * 2.75f;
-            const auto radius = r.getWidth() * 0.5f;
+
+            // Outer recessed arc track.
             juce::Path back;
-            back.addCentredArc (r.getCentreX(), r.getCentreY(), radius, radius, 0.0f, start, end, true);
+            back.addCentredArc (centre.x, centre.y, radius, radius, 0.0f, start, end, true);
             g.setColour (theme::bg0);
             g.strokePath (back,
-                          juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                          juce::PathStrokeType (3.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour (theme::line.withAlpha (0.7f));
+            g.strokePath (back,
+                          juce::PathStrokeType (1.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+            // Machined inner encoder cap with soft radial depth & specular rim.
+            const auto capR = std::max (4.0f, radius - 4.2f);
+            const auto capBounds = juce::Rectangle<float> (capR * 2.0f, capR * 2.0f).withCentre (centre);
+            juce::ColourGradient capFill (hovered || focus ? theme::bg2Hover : theme::bg2Top, centre.x,
+                                          capBounds.getY(), theme::bg0.brighter (0.06f), centre.x,
+                                          capBounds.getBottom(), false);
+            g.setGradientFill (capFill);
+            g.fillEllipse (capBounds);
+            g.setColour (focus ? theme::accentBright : (hovered ? theme::lineBright : theme::line));
+            g.drawEllipse (capBounds, 1.0f);
+
+            // Luminous value arc + subtle outer bloom.
             const auto from = source != nullptr && source->isBipolar() ? (start + end) * 0.5f : start;
             const auto angle = start + normalised * (end - start);
-            juce::Path arc;
-            arc.addCentredArc (r.getCentreX(), r.getCentreY(), radius, radius, 0.0f, std::min (from, angle),
-                               std::max (from, angle), true);
-            g.setColour (active);
-            g.strokePath (arc,
-                          juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-            const auto tip = r.getCentre().getPointOnCircumference (radius - 5.0f, angle);
-            g.setColour (focus || isMouseOverOrDragging() ? theme::textPrimary : theme::textSecondary);
-            g.drawLine ({ r.getCentre(), tip }, 2.0f);
+            if (std::abs (angle - from) > 0.005f)
+            {
+                juce::Path arc;
+                arc.addCentredArc (centre.x, centre.y, radius, radius, 0.0f, std::min (from, angle),
+                                   std::max (from, angle), true);
+                g.setColour (active.withAlpha (hovered ? 0.28f : 0.16f));
+                g.strokePath (arc,
+                              juce::PathStrokeType (6.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.setColour (active.brighter (hovered ? 0.15f : 0.0f));
+                g.strokePath (arc,
+                              juce::PathStrokeType (2.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            }
+
+            // Precision pointer line + tip dot.
+            const auto innerTip = centre.getPointOnCircumference (capR * 0.25f, angle);
+            const auto outerTip = centre.getPointOnCircumference (std::max (2.0f, capR - 2.2f), angle);
+            g.setColour (hovered || focus ? theme::accentBright : theme::textPrimary.withAlpha (0.88f));
+            g.drawLine ({ innerTip, outerTip }, 1.8f);
+
             if (text.isNotEmpty())
             {
-                g.setColour (theme::textPrimary);
-                g.setFont (theme::font (theme::textSmall));
+                g.setColour (hovered || focus ? theme::textPrimary : theme::textPrimary.withAlpha (0.88f));
+                g.setFont (theme::monoFont (10.5f));
                 g.drawText (text, getLocalBounds().removeFromBottom (14), juce::Justification::centred);
             }
             break;
         }
         case Style::bar:
         {
+            const auto cr = 4.0f;
             g.setColour (theme::bg0);
-            g.fillRoundedRectangle (t, 3.0f);
+            g.fillRoundedRectangle (t, cr);
+
             const auto fillWidth = t.getWidth() * normalised;
             if (source != nullptr && source->isBipolar())
             {
                 const auto centre = t.getCentreX();
                 const auto x = t.getX() + fillWidth;
-                g.setColour (active.withAlpha (0.8f));
-                g.fillRect (juce::Rectangle<float>::leftTopRightBottom (std::min (centre, x), t.getY(),
-                                                                        std::max (centre, x), t.getBottom()));
+                const auto seg = juce::Rectangle<float>::leftTopRightBottom (
+                    std::min (centre, x), t.getY() + 1.0f, std::max (centre, x), t.getBottom() - 1.0f);
+                g.setColour (active.withAlpha (0.82f));
+                g.fillRoundedRectangle (seg, 2.5f);
             }
-            else
+            else if (fillWidth > 1.0f)
             {
-                g.setColour (active.withAlpha (0.85f));
-                g.fillRoundedRectangle (t.withWidth (fillWidth), 3.0f);
+                const auto seg = t.withWidth (fillWidth).reduced (0.5f);
+                juce::ColourGradient grad (active.darker (0.28f).withAlpha (0.90f), seg.getX(), seg.getY(),
+                                           active.darker (0.12f).withAlpha (0.95f), seg.getRight(), seg.getY(), false);
+                g.setGradientFill (grad);
+                g.fillRoundedRectangle (seg, cr - 0.5f);
+                // Crisp specular highlight along top of filled pill.
+                g.setColour (juce::Colours::white.withAlpha (0.20f));
+                g.drawHorizontalLine (juce::roundToInt (seg.getY() + 1.0f), seg.getX() + 2.0f,
+                                      std::max (seg.getX() + 2.0f, seg.getRight() - 2.0f));
             }
-            g.setColour (focus ? theme::accent : theme::line);
-            g.drawRoundedRectangle (t, 3.0f, 1.0f);
-            g.setFont (theme::font (theme::textSmall));
-            g.setColour (theme::textPrimary);
-            auto inner = t.reduced (6.0f, 0.0f).toNearestInt();
+
+            g.setColour (focus ? theme::accent : (hovered ? theme::lineBright : theme::line));
+            g.drawRoundedRectangle (t, cr, 1.0f);
+
+            auto inner = t.reduced (7.0f, 0.0f).toNearestInt();
+            // Subtle dark legibility shadow behind text over bright fills.
             if (label.isNotEmpty())
+            {
+                g.setFont (theme::semiBoldFont (theme::textSmall));
+                g.setColour (theme::bg0.withAlpha (0.78f));
+                g.drawText (label, inner.translated (0, 1), juce::Justification::centredLeft);
+                g.setColour (theme::textPrimary);
                 g.drawText (label, inner, juce::Justification::centredLeft);
+            }
             if (text.isNotEmpty())
+            {
+                g.setFont (theme::monoFont (10.5f, true));
+                g.setColour (theme::bg0.withAlpha (0.78f));
+                g.drawText (text, inner.translated (0, 1), juce::Justification::centredRight);
+                g.setColour (theme::textPrimary);
                 g.drawText (text, inner, juce::Justification::centredRight);
+            }
             break;
         }
         case Style::mini:
         {
             g.setColour (theme::bg0);
-            g.fillRect (t);
+            g.fillRoundedRectangle (t, 2.0f);
             g.setColour (active);
-            g.fillRect (t.withTop (t.getBottom() - normalised * t.getHeight()));
+            g.fillRoundedRectangle (t.withTop (t.getBottom() - normalised * t.getHeight()), 2.0f);
             if (focus)
             {
                 g.setColour (theme::accent);
-                g.drawRect (t, 1.0f);
+                g.drawRoundedRectangle (t, 2.0f, 1.0f);
             }
             break;
         }

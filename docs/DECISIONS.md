@@ -394,3 +394,13 @@ Decisions taken where the spec was silent, ambiguous or had to change. Newest at
   - **Remaining release gates (§18.4, owned by product owner):** final branding (Q11), JUCE commercial licence tier (Q20), code-signing certificates in GitHub Actions secrets, and manual host sign-off in `docs/HOST_TESTS.md`.
 - Spec refs: INS-01, INS-02, HOST-L03, §16.4..16.6, §18.4, §19
 
+## D-0061 — Studio Obsidian & Luminous Amber native JUCE 9 vector UI overhaul + embedded fonts
+- Date: 2026-12-12
+- Context: Supersedes D-0039's placeholder system-font fallback with bundled open-source typography and upgrades the visual design system to a modern flagship studio aesthetic without introducing WebView runtime dependencies or exceeding the 50 MB / 5% GUI CPU targets (§15.2).
+- Decision:
+  - **Embedded fonts (`drumblend_assets` via `juce_add_binary_data`):** Bundled static **Inter 4.1** (`Regular`, `SemiBold`, `Bold`) for UI copy and **JetBrains Mono** (`Regular`, `SemiBold`) for tabular numeric readouts (dB, ms, LUFS, %, CPU, Voices, RAM, sample offsets, velocity numbers) under SIL Open Font License 1.1 (documented in `THIRD_PARTY_NOTICES.md`).
+  - **Design system (`Theme.h` / `Theme.cpp`, `LookAndFeel.cpp`, `Controls.cpp`):** Deep obsidian layered surfaces (`bg0`/`bg1`/`bg1Top`/`bg2`/`bg2Top`), 1 px top specular catches, GPU-friendly radial glow gradients (`drawCard`, `drawWell`, `drawGlow`, `drawBrandMark`), machined rotary encoders with glowing arcs, sculpted studio faders with calibrated unity ticks, gradient pill sliders, connected-edge segmented navigation tabs, and emerald/amber/coral precision meters.
+  - **View upgrades:** Velocity-reactive 16-pad grid with mono MIDI badges and mini per-pad mic-blend stacked bars; luminous radial barycentric colour field + filaments in the Blend Pad; obsidian oscilloscope wells with translucent waveform fills and correlation pills in Align; connected step-node progress bar in Import Wizard; elevated card chrome across Kit, Mixer, Browser, Settings, and Over-Budget dialog.
+- Spec refs: §14.2, §15.2, GUI-03, GUI-04, D-0039
+
+

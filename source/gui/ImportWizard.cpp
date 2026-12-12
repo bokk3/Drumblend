@@ -365,36 +365,56 @@ juce::Rectangle<int> ImportWizard::stepBounds (int index) const
 
 void ImportWizard::paint (juce::Graphics& g)
 {
-    g.fillAll (juce::Colours::black.withAlpha (0.6f));
-    g.setColour (theme::bg1);
-    g.fillRoundedRectangle (panel().toFloat(), theme::radius);
-    g.setColour (theme::line);
-    g.drawRoundedRectangle (panel().toFloat(), theme::radius, 1.0f);
+    g.fillAll (juce::Colours::black.withAlpha (0.68f));
+    theme::drawCard (g, panel().toFloat(), theme::radius + 2.0f);
 
-    g.setColour (theme::accent);
+    g.setColour (theme::accentBright);
     g.setFont (theme::font (theme::textLarge, true));
     g.drawText (strings::wizardTitle, stepBar().withWidth (90), juce::Justification::centredLeft);
 
-    // Step bar: Source > Map > ... (GUI-50); every step reached so far stays clickable.
+    // Connected modern step-node progress bar (GUI-50); every step reached so far stays clickable.
     for (int i = 0; i < numSteps; ++i)
     {
-        const auto r = stepBounds (i);
+        const auto r = stepBounds (i).toFloat();
         const auto current = i == step;
-        g.setColour (current ? theme::accent
-                             : (i <= furthest ? theme::textPrimary : theme::textSecondary.withAlpha (0.6f)));
-        g.setFont (theme::font (theme::textBody, current));
-        g.drawText ((current ? "[" : "") + juce::String (stepNames[i]).toUpperCase() + (current ? "]" : ""), r,
-                    juce::Justification::centred);
+        const auto reached = i <= furthest;
+        const auto completed = i < step;
+
         if (i < numSteps - 1)
         {
-            g.setColour (theme::textSecondary);
-            g.drawText (juce::String::fromUTF8 ("\xe2\x80\xba"), r.withX (r.getRight() - 6).withWidth (12),
-                        juce::Justification::centred);
+            const auto nextR = stepBounds (i + 1).toFloat();
+            const auto y = r.getCentreY();
+            g.setColour (i < step ? theme::accent.withAlpha (0.7f) : theme::line.withAlpha (0.8f));
+            g.drawHorizontalLine (juce::roundToInt (y), r.getRight() - 8.0f, nextR.getX() + 8.0f);
         }
+
+        const auto pill = r.reduced (8.0f, 3.0f);
+        if (current)
+        {
+            theme::drawGlow (g, pill.getCentre(), pill.getWidth() * 0.45f, theme::accent, 0.22f);
+            g.setColour (theme::accent.withAlpha (0.16f));
+            g.fillRoundedRectangle (pill, pill.getHeight() * 0.5f);
+            g.setColour (theme::accent.withAlpha (0.85f));
+            g.drawRoundedRectangle (pill, pill.getHeight() * 0.5f, 1.2f);
+        }
+        else if (completed)
+        {
+            g.setColour (theme::bg2.withAlpha (0.8f));
+            g.fillRoundedRectangle (pill, pill.getHeight() * 0.5f);
+            g.setColour (theme::lineBright.withAlpha (0.7f));
+            g.drawRoundedRectangle (pill, pill.getHeight() * 0.5f, 0.9f);
+        }
+
+        g.setColour (current
+                         ? theme::accentBright
+                         : (reached ? theme::textPrimary.withAlpha (0.9f) : theme::textSecondary.withAlpha (0.55f)));
+        g.setFont (current ? theme::semiBoldFont (11.5f) : theme::font (11.5f));
+        const auto prefix = completed ? juce::String::fromUTF8 ("\xe2\x9c\x93 ") : juce::String (i + 1) + " ";
+        g.drawText (prefix + juce::String (stepNames[i]).toUpperCase(), pill, juce::Justification::centred, true);
     }
     g.setColour (theme::line);
-    g.drawHorizontalLine (stepBar().getBottom() + 6, static_cast<float> (panel().getX()),
-                          static_cast<float> (panel().getRight()));
+    g.drawHorizontalLine (stepBar().getBottom() + 6, static_cast<float> (panel().getX() + 1),
+                          static_cast<float> (panel().getRight() - 1));
 }
 
 void ImportWizard::resized()

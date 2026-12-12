@@ -1683,10 +1683,7 @@ juce::Rectangle<int> LayersPage::rangeBarArea() const
 void LayersPage::paint (juce::Graphics& g)
 {
     const auto scatter = scatterArea();
-    g.setColour (theme::bg0);
-    g.fillRoundedRectangle (scatter.toFloat(), 4.0f);
-    g.setColour (theme::line);
-    g.drawRoundedRectangle (scatter.toFloat(), 4.0f, 1.0f);
+    theme::drawWell (g, scatter.toFloat(), 6.0f);
 
     const auto* s = selectedSound();
     if (s == nullptr || s->hits.empty())
@@ -1789,8 +1786,12 @@ void LayersPage::paint (juce::Graphics& g)
         else
         {
             const auto layer = layerOfHit.count (h) > 0 ? layerOfHit[h] : 0;
-            g.setColour (theme::micFallback[static_cast<size_t> (layer) % 8]);
+            const auto col = theme::micFallback[static_cast<size_t> (layer) % 8];
+            theme::drawGlow (g, { x, y }, 9.0f, col, 0.32f);
+            g.setColour (col);
             g.fillEllipse (x - 4.5f, y - 4.5f, 9.0f, 9.0f);
+            g.setColour (theme::bg0);
+            g.drawEllipse (x - 4.5f, y - 4.5f, 9.0f, 9.0f, 1.0f);
         }
         if (isSel)
         {

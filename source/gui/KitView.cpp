@@ -366,10 +366,7 @@ void KitView::paint (juce::Graphics& g)
     if (kitEmpty)
         return;
     for (const auto& box : { mapBox, velocityBox, playbackBox })
-    {
-        g.setColour (theme::bg1);
-        g.fillRoundedRectangle (box.toFloat(), theme::radius);
-    }
+        theme::drawCard (g, box.toFloat(), theme::radius);
 }
 
 void KitView::resized()

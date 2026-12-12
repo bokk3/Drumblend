@@ -27,6 +27,18 @@ public:
         colour = context.padColour (pad);
         const auto notes = context.kit.getPadNotes (pad);
         note = notes.isEmpty() ? juce::String() : context.noteText (notes[0]);
+        const auto mics = context.kit.getPadMics (pad);
+        if (! mics.empty())
+        {
+            const auto raw = state::blend::getEditWeights (context.parameters, context.kit, pad, -1);
+            micShares = state::blend::shares (raw, mics);
+            hasMics = true;
+        }
+        else
+        {
+            micShares = {};
+            hasMics = false;
+        }
         setTitle ("Pad " + juce::String (pad + 1) + " " + name);
         repaint();
     }
@@ -59,29 +71,96 @@ public:
     void paint (juce::Graphics& g) override
     {
         const auto bounds = getLocalBounds().toFloat().reduced (3.0f);
-        auto fill = theme::bg2.interpolatedWith (theme::accent, 0.55f * flash);
-        g.setColour (fill);
+        const auto loaded = status.state != state::PadState::empty;
+        const auto baseTop = loaded ? theme::bg2Top : theme::bg1Top;
+        const auto baseBot = loaded ? theme::bg2.darker (0.14f) : theme::bg1;
+
+        // Subtle recessed elevation gradient + velocity-reactive warm amber flash.
+        const auto topCol = baseTop.interpolatedWith (theme::accent, 0.45f * flash);
+        const auto botCol = baseBot.interpolatedWith (theme::accentDim, 0.35f * flash);
+        juce::ColourGradient padGrad (topCol, bounds.getX(), bounds.getY(), botCol, bounds.getX(), bounds.getBottom(),
+                                      false);
+        g.setGradientFill (padGrad);
         g.fillRoundedRectangle (bounds, theme::radius);
+
+        // Velocity-reactive radial bloom on hit.
+        if (flash > 0.01f)
+            theme::drawGlow (g, bounds.getCentre(), bounds.getWidth() * 0.58f, theme::accentBright, 0.38f * flash);
+
+        // Top specular glass catch.
+        g.setColour (loaded ? theme::specular : theme::specular.withAlpha (0.04f));
+        g.drawHorizontalLine (juce::roundToInt (bounds.getY() + 1.0f), bounds.getX() + 6.0f, bounds.getRight() - 6.0f);
+
+        // Colour-coded top light-pipe with soft downward spill.
         if (! colour.isTransparent())
         {
+            juce::ColourGradient spill (colour.withAlpha (0.20f), bounds.getX(), bounds.getY(), colour.withAlpha (0.0f),
+                                        bounds.getX(), bounds.getY() + 26.0f, false);
+            g.setGradientFill (spill);
+            g.fillRoundedRectangle (bounds.withHeight (26.0f), theme::radius);
             g.setColour (colour);
-            g.fillRoundedRectangle (bounds.withHeight (4.0f), 2.0f);
+            g.fillRoundedRectangle (bounds.withHeight (3.5f).reduced (4.0f, 0.0f).translated (0.0f, 0.5f), 1.75f);
         }
-        g.setColour (dropHighlight ? theme::textPrimary : (selected ? theme::accent : theme::line));
-        g.drawRoundedRectangle (bounds, theme::radius, selected || dropHighlight ? 2.0f : 1.0f);
 
-        auto text = bounds.reduced (8.0f, 6.0f);
+        // Crisp border + subtle glowing halo when selected or drop-targeted.
+        if (selected || dropHighlight)
+        {
+            const auto rimCol = dropHighlight ? theme::textPrimary : theme::accent;
+            g.setColour (rimCol.withAlpha (0.22f));
+            g.drawRoundedRectangle (bounds.expanded (1.0f), theme::radius + 1.0f, 2.5f);
+            g.setColour (rimCol);
+            g.drawRoundedRectangle (bounds, theme::radius, 1.8f);
+        }
+        else
+        {
+            g.setColour (loaded ? theme::lineBright.withAlpha (0.75f) : theme::line.withAlpha (0.7f));
+            g.drawRoundedRectangle (bounds, theme::radius, 1.0f);
+        }
+
+        auto text = bounds.reduced (8.0f, 7.0f);
         auto top = text.removeFromTop (16.0f);
-        g.setColour (theme::textPrimary);
-        g.setFont (theme::font (theme::textBody, true));
-        g.drawText (name.toUpperCase(), top, juce::Justification::topLeft, true);
 
-        g.setColour (theme::textSecondary);
-        g.setFont (theme::font (theme::textSmall));
-        g.drawText (note, text.removeFromTop (14.0f), juce::Justification::topLeft);
+        // MIDI note badge pill in top-right (tabular mono).
+        if (note.isNotEmpty())
+        {
+            const auto badgeW = std::min (34.0f, top.getWidth() * 0.42f);
+            const auto badge = top.removeFromRight (badgeW).reduced (0.0f, 0.5f);
+            g.setColour (theme::bg0.withAlpha (loaded ? 0.72f : 0.45f));
+            g.fillRoundedRectangle (badge, 3.5f);
+            g.setColour (theme::line.withAlpha (0.75f));
+            g.drawRoundedRectangle (badge, 3.5f, 0.75f);
+            g.setColour (loaded ? theme::textSecondary.brighter (0.15f) : theme::textSecondary.withAlpha (0.7f));
+            g.setFont (theme::monoFont (9.5f, true));
+            g.drawText (note, badge, juce::Justification::centred, false);
+            top.removeFromRight (4.0f);
+        }
+
+        g.setColour (loaded ? theme::textPrimary : theme::textPrimary.withAlpha (0.65f));
+        g.setFont (theme::font (theme::textBody, true));
+        g.drawText (name.toUpperCase(), top, juce::Justification::centredLeft, true);
+
+        // Mini stacked mic-blend bar along the bottom edge of loaded pads (instant kit-wide blend sightline).
+        if (loaded && hasMics)
+        {
+            auto bar = text.removeFromBottom (3.5f);
+            text.removeFromBottom (4.0f);
+            g.setColour (theme::bg0);
+            g.fillRoundedRectangle (bar, 1.75f);
+            auto x = bar.getX();
+            for (int slot = 0; slot < 8; ++slot)
+            {
+                const auto share = micShares[static_cast<size_t> (slot)];
+                if (share <= 0.005f)
+                    continue;
+                const auto w = share * bar.getWidth();
+                g.setColour (context.micColour (slot).withAlpha (0.9f));
+                g.fillRoundedRectangle (x, bar.getY(), std::max (1.5f, w - 0.5f), bar.getHeight(), 1.2f);
+                x += w;
+            }
+        }
 
         juce::String line = status.soundName;
-        auto lineColour = theme::textSecondary;
+        auto lineColour = loaded ? theme::textSecondary : theme::textSecondary.withAlpha (0.45f);
         switch (status.state)
         {
             case state::PadState::empty:
@@ -112,6 +191,7 @@ public:
                 break;
         }
         g.setColour (lineColour);
+        g.setFont (theme::font (theme::textSmall));
         g.drawFittedText (line, text.toNearestInt(), juce::Justification::bottomLeft, 2);
     }
 
@@ -242,6 +322,8 @@ private:
     juce::String name, note;
     state::PadStatus status;
     juce::Colour colour;
+    std::array<float, 8> micShares {};
+    bool hasMics = false;
     bool selected = false, dropHighlight = false;
     float flash = 0.0f;
 };

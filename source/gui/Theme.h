@@ -2,38 +2,48 @@
 
 #include <juce_graphics/juce_graphics.h>
 
-// Design tokens (SPEC §14.2). All UI colours, fonts and metrics come from here; never hard-code them in components.
+// Design tokens & drawing primitives (SPEC §14.2, DECISIONS D-0061: Studio Obsidian & Luminous Amber).
+// All UI colours, fonts, surfaces and metrics come from here; never hard-code them in components.
 namespace drumblend::theme
 {
-inline const juce::Colour bg0 { 0xff111317 };  // window background
-inline const juce::Colour bg1 { 0xff181b20 };  // panels
-inline const juce::Colour bg2 { 0xff20242b };  // raised controls, strips
-inline const juce::Colour line { 0xff2c313a }; // dividers, outlines
-inline const juce::Colour textPrimary { 0xffe7e9ec };
-inline const juce::Colour textSecondary { 0xff9aa3ae };
-inline const juce::Colour accent { 0xfff2a93b };   // replace with client brand colour
-inline const juce::Colour onAccent { 0xff111317 }; // text on accent fills
+// Deep obsidian surface hierarchy (darkest well -> elevated cards -> raised controls -> hover).
+inline const juce::Colour bg0 { 0xff0b0d12 };        // window canvas, recessed wells, meters
+inline const juce::Colour bg1 { 0xff12161f };        // card / panel base
+inline const juce::Colour bg1Top { 0xff171c27 };     // subtle top sheen for card gradients
+inline const juce::Colour bg2 { 0xff1c222e };        // raised controls, pads, strips
+inline const juce::Colour bg2Top { 0xff232a38 };     // subtle top highlight for raised controls
+inline const juce::Colour bg2Hover { 0xff283142 };   // hovered interactive surface
+inline const juce::Colour line { 0xff2a3242 };       // crisp borders, dividers
+inline const juce::Colour lineBright { 0xff3b465c }; // active/hovered outline
+inline const juce::Colour specular { 0x16ffffff };   // 1 px top-edge glass/anodised specular highlight
 
-inline const juce::Colour meterGreen { 0xff4caf50 };
-inline const juce::Colour meterYellow { 0xffffc107 };
-inline const juce::Colour meterRed { 0xfff44336 };
-inline const juce::Colour warning { 0xffffc107 };
-inline const juce::Colour error { 0xfff44336 };
-inline const juce::Colour mute { 0xffe57373 };
-inline const juce::Colour solo { 0xffffd54f };
+inline const juce::Colour textPrimary { 0xffeef2f7 };
+inline const juce::Colour textSecondary { 0xff8d98ab };
+inline const juce::Colour accent { 0xfff5a623 };       // luminous studio amber
+inline const juce::Colour accentBright { 0xffffc45c }; // specular amber highlight
+inline const juce::Colour accentDim { 0xffb87412 };    // deep amber gradient floor
+inline const juce::Colour onAccent { 0xff0b0d12 };     // dark text on luminous amber fills
+
+inline const juce::Colour meterGreen { 0xff2ee58b };
+inline const juce::Colour meterYellow { 0xfff5b923 };
+inline const juce::Colour meterRed { 0xffff4d5e };
+inline const juce::Colour warning { 0xfff5b923 };
+inline const juce::Colour error { 0xffff4d5e };
+inline const juce::Colour mute { 0xffff5c70 };
+inline const juce::Colour solo { 0xffffd24c };
 
 // Fallback mic colours when a library does not define its own.
-inline const juce::Colour micFallback[] { juce::Colour { 0xff4fc3f7 }, juce::Colour { 0xffffb74d },
-                                          juce::Colour { 0xfff06292 }, juce::Colour { 0xff81c784 },
-                                          juce::Colour { 0xffba68c8 }, juce::Colour { 0xff4dd0e1 },
-                                          juce::Colour { 0xffffd54f }, juce::Colour { 0xff90a4ae } };
+inline const juce::Colour micFallback[] { juce::Colour { 0xff38bdf8 }, juce::Colour { 0xfff5a623 },
+                                          juce::Colour { 0xfff45b97 }, juce::Colour { 0xff34d399 },
+                                          juce::Colour { 0xffa78bfa }, juce::Colour { 0xff22d3ee },
+                                          juce::Colour { 0xfffacc15 }, juce::Colour { 0xff94a3b8 } };
 
 // Pad colours offered in the pad context menu (and the default: none = neutral strip).
-inline const juce::Colour padPalette[] { juce::Colour { 0xffef5350 }, juce::Colour { 0xffffa726 },
-                                         juce::Colour { 0xffffee58 }, juce::Colour { 0xff66bb6a },
-                                         juce::Colour { 0xff26c6da }, juce::Colour { 0xff42a5f5 },
-                                         juce::Colour { 0xff7e57c2 }, juce::Colour { 0xffec407a },
-                                         juce::Colour { 0xff8d6e63 }, juce::Colour { 0xff78909c } };
+inline const juce::Colour padPalette[] { juce::Colour { 0xffff5c6c }, juce::Colour { 0xfff59e2b },
+                                         juce::Colour { 0xfffacc15 }, juce::Colour { 0xff34d399 },
+                                         juce::Colour { 0xff22d3ee }, juce::Colour { 0xff38bdf8 },
+                                         juce::Colour { 0xff818cf8 }, juce::Colour { 0xfff45b97 },
+                                         juce::Colour { 0xffa88b73 }, juce::Colour { 0xff7b8fa6 } };
 
 // Meter scale (MXR-13).
 inline constexpr float meterMinDb = -60.0f;
@@ -50,22 +60,33 @@ inline juce::Colour meterColour (float db) noexcept
     return meterGreen;
 }
 
-// Typography: 11 / 13 / 15 / 20 px (§14.2). Inter is not embedded yet (see DECISIONS D-0039): the platform UI font.
+// Typography: embedded Inter 4.1 (UI) + JetBrains Mono (tabular numeric readouts), D-0061.
 inline constexpr float textSmall = 11.0f;
 inline constexpr float textBody = 13.0f;
 inline constexpr float textLarge = 15.0f;
 inline constexpr float textTitle = 20.0f;
 
-inline juce::FontOptions font (float size, bool bold = false)
-{
-    return juce::FontOptions (size, bold ? juce::Font::bold : juce::Font::plain);
-}
+juce::Typeface::Ptr uiTypeface (bool bold = false, bool semiBold = false);
+juce::Typeface::Ptr monoTypeface (bool semiBold = false);
 
-// Metrics: 4 px grid, 6 px radius, 1 px lines.
+juce::FontOptions font (float size, bool bold = false);
+juce::FontOptions semiBoldFont (float size);
+juce::FontOptions monoFont (float size, bool semiBold = false);
+
+// Metrics: 4 px grid, 8 px card radius, 1 px lines.
 inline constexpr int grid = 4;
-inline constexpr float radius = 6.0f;
+inline constexpr float radius = 8.0f;
+inline constexpr float controlRadius = 5.0f;
 inline constexpr int headerHeight = 64;
 inline constexpr int statusHeight = 24;
 inline constexpr int stripWidth = 64;       // GUI-20
 inline constexpr int narrowStripWidth = 48; // GUI-20
+
+// Shared 2027 Studio Obsidian surface & glow primitives (GPU-friendly vector gradients, zero blur passes).
+void drawCard (juce::Graphics& g, juce::Rectangle<float> bounds, float cornerRadius = radius,
+               bool accentBorder = false);
+void drawWell (juce::Graphics& g, juce::Rectangle<float> bounds, float cornerRadius = controlRadius);
+void drawGlow (juce::Graphics& g, juce::Point<float> centre, float glowRadius, juce::Colour colour,
+               float peakAlpha = 0.35f);
+void drawBrandMark (juce::Graphics& g, juce::Rectangle<float> bounds);
 } // namespace drumblend::theme

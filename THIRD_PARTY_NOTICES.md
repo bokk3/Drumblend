@@ -26,3 +26,20 @@ DrumBlend incorporates or is built with the following third-party software compo
 - **Project:** Catch2 (https://github.com/catchorg/Catch2)
 - **Version:** v3.16.1
 - **Licence:** Boost Software License 1.0 (BSL-1.0)
+
+---
+
+## Inter Font Family
+
+- **Project:** Inter (https://rsms.me/inter/)
+- **Version:** 4.1 (static TTF weights embedded in binary)
+- **Copyright:** Copyright (c) 2016–2024 The Inter Project Authors
+- **Licence:** SIL Open Font License 1.1 (OFL-1.1)
+
+---
+
+## JetBrains Mono
+
+- **Project:** JetBrains Mono (https://www.jetbrains.com/lp/mono/)
+- **Copyright:** Copyright (c) 2020 JetBrains s.r.o.
+- **Licence:** SIL Open Font License 1.1 (OFL-1.1)

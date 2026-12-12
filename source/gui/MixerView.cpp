@@ -250,23 +250,26 @@ public:
     void paint (juce::Graphics& g) override
     {
         auto b = getLocalBounds().toFloat().reduced (1.0f, 0.0f);
-        g.setColour (selected ? theme::bg2.brighter (0.06f) : theme::bg2);
-        g.fillRoundedRectangle (b, 4.0f);
+        theme::drawCard (g, b, 6.0f, selected);
         if (selected)
         {
-            g.setColour (theme::accent);
-            g.drawRoundedRectangle (b, 4.0f, 1.5f);
+            juce::ColourGradient wash (theme::accent.withAlpha (0.10f), b.getX(), b.getY(),
+                                       theme::accent.withAlpha (0.0f), b.getX(), b.getY() + 48.0f, false);
+            g.setGradientFill (wash);
+            g.fillRoundedRectangle (b.withHeight (48.0f), 6.0f);
         }
-        // Name and colour chip (bottom).
-        auto bottom = b.removeFromBottom (20.0f).reduced (4.0f, 3.0f);
+        // Name and luminous colour chip (bottom).
+        auto bottom = b.removeFromBottom (20.0f).reduced (5.0f, 3.0f);
         if (! colour.isTransparent())
         {
+            const auto chip = bottom.removeFromLeft (5.0f);
+            theme::drawGlow (g, chip.getCentre(), 8.0f, colour, 0.35f);
             g.setColour (colour);
-            g.fillRoundedRectangle (bottom.removeFromLeft (6.0f), 2.0f);
-            bottom.removeFromLeft (3.0f);
+            g.fillRoundedRectangle (chip, 2.0f);
+            bottom.removeFromLeft (4.0f);
         }
-        g.setColour (theme::textPrimary);
-        g.setFont (theme::font (theme::textSmall, true));
+        g.setColour (selected ? theme::textPrimary : theme::textPrimary.withAlpha (0.85f));
+        g.setFont (theme::semiBoldFont (10.5f));
         g.drawFittedText (name.toUpperCase(), bottom.toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
     }
 
@@ -407,14 +410,24 @@ public:
     void paint (juce::Graphics& g) override
     {
         auto b = getLocalBounds().toFloat().reduced (1.0f, 0.0f);
-        g.setColour (theme::bg2);
-        g.fillRoundedRectangle (b, 4.0f);
-        auto top = b.removeFromTop (22.0f).reduced (4.0f, 4.0f);
-        g.setColour (context.micColour (slot).withAlpha (used && ! purged ? 1.0f : 0.35f));
-        g.fillRoundedRectangle (top.removeFromLeft (6.0f), 2.0f);
-        top.removeFromLeft (3.0f);
+        theme::drawCard (g, b, 6.0f);
+        const auto mc = context.micColour (slot);
+        if (used && ! purged)
+        {
+            juce::ColourGradient wash (mc.withAlpha (0.14f), b.getX(), b.getY(), mc.withAlpha (0.0f), b.getX(),
+                                       b.getY() + 34.0f, false);
+            g.setGradientFill (wash);
+            g.fillRoundedRectangle (b.withHeight (34.0f), 6.0f);
+        }
+        auto top = b.removeFromTop (22.0f).reduced (5.0f, 4.0f);
+        const auto chip = top.removeFromLeft (5.0f);
+        if (used && ! purged)
+            theme::drawGlow (g, chip.getCentre(), 8.0f, mc, 0.4f);
+        g.setColour (mc.withAlpha (used && ! purged ? 1.0f : 0.35f));
+        g.fillRoundedRectangle (chip, 2.0f);
+        top.removeFromLeft (4.0f);
         g.setColour (used && ! purged ? theme::textPrimary : theme::textSecondary);
-        g.setFont (theme::font (theme::textSmall, true));
+        g.setFont (theme::semiBoldFont (theme::textSmall));
         g.drawFittedText (used ? name : name + " " + strings::unusedMic, top.toNearestInt(),
                           juce::Justification::centredLeft, 1, 0.7f);
     }
@@ -459,7 +472,10 @@ public:
         correlation.setSource (&context.getMasterMeter());
         loudness.setTooltip (strings::tipLoudness);
         loudness.setJustificationType (juce::Justification::centred);
-        loudness.setFont (theme::font (theme::textSmall));
+        loudness.setFont (theme::monoFont (10.5f, true));
+        loudness.setColour (juce::Label::backgroundColourId, theme::bg0);
+        loudness.setColour (juce::Label::outlineColourId, theme::line);
+        loudness.setColour (juce::Label::textColourId, theme::textPrimary);
         for (juce::Component* comp :
              std::initializer_list<juce::Component*> { &fader, &meter, &correlation, &loudness })
             addAndMakeVisible (comp);
@@ -480,8 +496,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.setColour (theme::bg2);
-        g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (1.0f, 0.0f), 4.0f);
+        theme::drawCard (g, getLocalBounds().toFloat().reduced (1.0f, 0.0f), 6.0f);
     }
 
     void resized() override

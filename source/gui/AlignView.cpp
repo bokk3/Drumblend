@@ -512,35 +512,69 @@ void AlignView::paint (juce::Graphics& g)
         }
     }
 
-    auto drawTrace = [&] (juce::Rectangle<int> area, auto&& valueAt, juce::Colour colour, float scale)
+    auto drawTrace = [&] (juce::Rectangle<int> area, auto&& valueAt, juce::Colour colour, float scale, bool glow)
     {
-        juce::Path path;
+        juce::Path strokePath;
+        juce::Path fillPath;
         const auto mid = static_cast<float> (area.getCentreY());
-        const auto half = static_cast<float> (area.getHeight()) * 0.45f;
+        const auto half = static_cast<float> (area.getHeight()) * 0.44f;
         for (int x = 0; x < area.getWidth(); ++x)
         {
             const auto tau = x / pps - pre;
-            const auto y = mid - juce::jlimit (-1.0f, 1.0f, valueAt (tau) / scale) * half;
+            const auto px = static_cast<float> (area.getX() + x);
+            const auto py = mid - juce::jlimit (-1.0f, 1.0f, valueAt (tau) / scale) * half;
             if (x == 0)
-                path.startNewSubPath (static_cast<float> (area.getX()), y);
+            {
+                strokePath.startNewSubPath (px, py);
+                fillPath.startNewSubPath (px, mid);
+                fillPath.lineTo (px, py);
+            }
             else
-                path.lineTo (static_cast<float> (area.getX() + x), y);
+            {
+                strokePath.lineTo (px, py);
+                fillPath.lineTo (px, py);
+            }
+        }
+        fillPath.lineTo (static_cast<float> (area.getRight() - 1), mid);
+        fillPath.closeSubPath();
+
+        // Translucent oscilloscope fill under the waveform + crisp glowing stroke.
+        g.setColour (colour.withAlpha (glow ? 0.16f : 0.11f));
+        g.fillPath (fillPath);
+        if (glow)
+        {
+            g.setColour (colour.withAlpha (0.24f));
+            g.strokePath (strokePath,
+                          juce::PathStrokeType (3.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
         g.setColour (colour);
-        g.strokePath (path, juce::PathStrokeType (1.4f));
+        g.strokePath (strokePath,
+                      juce::PathStrokeType (1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     };
 
     auto drawWaveBackground = [&] (juce::Rectangle<int> area)
     {
-        g.setColour (theme::bg1);
-        g.fillRect (area);
-        g.setColour (theme::line);
-        g.drawHorizontalLine (area.getCentreY(), static_cast<float> (area.getX()),
-                              static_cast<float> (area.getRight()));
+        theme::drawWell (g, area.toFloat(), 5.0f);
+        // Subtle vertical ms gridlines inside oscilloscope well.
+        g.setColour (theme::line.withAlpha (0.35f));
+        const auto stepMs = zoomMs <= 10.0f ? 2.0 : 5.0;
+        for (double ms = stepMs; ms <= zoomMs; ms += stepMs)
+        {
+            const auto gx = static_cast<float> (area.getX() + (pre + ms * 0.001 * rate) * pps);
+            if (gx < static_cast<float> (area.getRight()) - 2.0f)
+                g.drawVerticalLine (juce::roundToInt (gx), static_cast<float> (area.getY() + 2),
+                                    static_cast<float> (area.getBottom() - 2));
+        }
+        g.setColour (theme::line.withAlpha (0.75f));
+        g.drawHorizontalLine (area.getCentreY(), static_cast<float> (area.getX() + 1),
+                              static_cast<float> (area.getRight() - 1));
         const auto onsetX = static_cast<float> (area.getX() + pre * pps);
-        g.setColour (theme::textSecondary.withAlpha (0.5f));
-        g.drawVerticalLine (juce::roundToInt (onsetX), static_cast<float> (area.getY()),
-                            static_cast<float> (area.getBottom()));
+        g.setColour (theme::accent.withAlpha (0.20f));
+        g.fillRect (onsetX - 1.5f, static_cast<float> (area.getY() + 1), 3.0f,
+                    static_cast<float> (area.getHeight() - 2));
+        g.setColour (theme::accent.withAlpha (0.7f));
+        g.drawVerticalLine (juce::roundToInt (onsetX), static_cast<float> (area.getY() + 1),
+                            static_cast<float> (area.getBottom() - 1));
     };
 
     const auto n = static_cast<int> (traces.size());
@@ -555,11 +589,13 @@ void AlignView::paint (juce::Graphics& g)
     {
         const auto& t = traces[static_cast<size_t> (i)];
         const auto row = rowBounds (i);
-        // Name.
+        // Luminous vertical mic bar + label.
+        const auto chip = row.withWidth (5).toFloat().reduced (0.0f, 6.0f);
+        theme::drawGlow (g, chip.getCentre(), 10.0f, t.colour, 0.35f);
         g.setColour (t.colour);
-        g.fillRoundedRectangle (row.withWidth (6).toFloat().reduced (0.0f, 4.0f), 2.0f);
+        g.fillRoundedRectangle (chip, 2.5f);
         g.setColour (theme::textPrimary);
-        g.setFont (theme::font (theme::textBody, true));
+        g.setFont (theme::semiBoldFont (theme::textBody));
         g.drawText (t.name + (i == referenceMic ? juce::String (" (") + strings::ref + ")" : juce::String()),
                     row.withTrimmedLeft (12).withWidth (nameWidth - 12), juce::Justification::centredLeft, true);
 
@@ -568,29 +604,42 @@ void AlignView::paint (juce::Graphics& g)
             drawWaveBackground (wave);
         drawTrace (
             overlay ? overlayArea : wave, [this, &t] (double tau) { return sampleAt (t, tau); },
-            t.colour.withAlpha (i == dragTrace ? 1.0f : 0.9f), peak);
+            t.colour.withAlpha (i == dragTrace ? 1.0f : 0.92f), peak, i == dragTrace);
 
-        // Offset (relative to the reference) and correlation.
-        auto right = row.withTrimmedLeft (wave.getRight() - row.getX() + 4 + polarityWidth + 4);
+        // Offset (tabular mono) and colour-coded correlation pill badge.
+        auto right = row.withTrimmedLeft (wave.getRight() - row.getX() + 4 + polarityWidth + 6);
         const auto& ref = traces[static_cast<size_t> (referenceMic)];
         const auto relative = t.offset - ref.offset;
         const auto ms = relative / rate * 1000.0;
         g.setColour (theme::textPrimary);
-        g.setFont (theme::font (theme::textSmall));
+        g.setFont (theme::monoFont (10.5f));
         g.drawText (juce::String (strings::offsetMs) + " " + (ms >= 0.0 ? "+" : "") + juce::String (ms, 3) + " ms (" +
                         (relative >= 0.0 ? "+" : "") + juce::String (relative, 1) + " smp)",
                     right.removeFromLeft (offsetWidth), juce::Justification::centredLeft);
+
         const auto corr = t.correlation;
+        const auto corrBox =
+            right.removeFromLeft (correlationWidth).withSizeKeepingCentre (correlationWidth - 6, 20).toFloat();
+        const auto corrCol = corr < 0.0f ? theme::error : (corr >= 0.7f ? theme::meterGreen : theme::warning);
+        g.setColour (corrCol.withAlpha (0.14f));
+        g.fillRoundedRectangle (corrBox, 5.0f);
+        g.setColour (corrCol.withAlpha (0.55f));
+        g.drawRoundedRectangle (corrBox, 5.0f, 0.9f);
         g.setColour (corr < 0.0f ? theme::error : theme::textPrimary);
+        g.setFont (theme::monoFont (10.5f, true));
         g.drawText (juce::String (strings::correlation) + " " + juce::String (corr, 2) +
                         (corr < 0.0f ? juce::String (" ") + strings::polarityHint : juce::String()),
-                    right.removeFromLeft (correlationWidth), juce::Justification::centredLeft);
+                    corrBox, juce::Justification::centred);
     }
 
-    // Sum of the blend.
+    // Sum of the blend (luminous amber oscilloscope trace).
     const auto sumRow = rowBounds (n);
-    g.setColour (theme::textPrimary);
-    g.setFont (theme::font (theme::textBody, true));
+    const auto sumChip = sumRow.withWidth (5).toFloat().reduced (0.0f, 6.0f);
+    theme::drawGlow (g, sumChip.getCentre(), 10.0f, theme::accent, 0.4f);
+    g.setColour (theme::accent);
+    g.fillRoundedRectangle (sumChip, 2.5f);
+    g.setColour (theme::accentBright);
+    g.setFont (theme::semiBoldFont (theme::textBody));
     g.drawText (strings::sumTrace, sumRow.withTrimmedLeft (12).withWidth (nameWidth - 12),
                 juce::Justification::centredLeft);
     const auto sumWave = waveArea (sumRow);
@@ -605,7 +654,7 @@ void AlignView::paint (juce::Graphics& g)
             const auto i = static_cast<int> (tau + pre);
             return juce::isPositiveAndBelow (i, static_cast<int> (sum.size())) ? sum[static_cast<size_t> (i)] : 0.0f;
         },
-        theme::accent, std::max (peak, sumPeak));
+        theme::accentBright, std::max (peak, sumPeak), true);
 }
 
 void AlignView::resized()

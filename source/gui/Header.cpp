@@ -75,7 +75,7 @@ Header::Header (EditorContext& c)
 
     for (auto* label : { &cpuLabel, &voicesLabel, &ramLabel })
     {
-        label->setFont (theme::font (theme::textSmall));
+        label->setFont (theme::monoFont (10.5f));
         label->setColour (juce::Label::textColourId, theme::textSecondary);
         label->setJustificationType (juce::Justification::centredRight);
         addAndMakeVisible (*label);
@@ -331,17 +331,34 @@ void Header::frame()
 
 void Header::paint (juce::Graphics& g)
 {
-    g.fillAll (theme::bg1);
+    const auto b = getLocalBounds().toFloat();
+    juce::ColourGradient grad (theme::bg1Top, 0.0f, 0.0f, theme::bg1, 0.0f, b.getBottom(), false);
+    g.setGradientFill (grad);
+    g.fillRect (b);
+
+    // Subtle 1 px top glass sheen + bottom hairline.
+    g.setColour (theme::specular);
+    g.drawHorizontalLine (0, 0.0f, b.getWidth());
     g.setColour (theme::line);
-    g.drawHorizontalLine (getHeight() - 1, 0.0f, static_cast<float> (getWidth()));
-    // Logo placeholder until branding (SPEC Q11).
-    g.setColour (theme::accent);
-    g.fillRoundedRectangle (16.0f, 20.0f, 22.0f, 22.0f, 5.0f);
+    g.drawHorizontalLine (getHeight() - 1, 0.0f, b.getWidth());
+
+    // Custom vector DrumBlend brand mark + wordmark.
+    theme::drawBrandMark (g, { 14.0f, 17.0f, 28.0f, 28.0f });
     if (getWidth() >= 1200)
     {
         g.setColour (theme::textPrimary);
         g.setFont (theme::font (theme::textTitle, true));
-        g.drawText (build::productName, 46, 0, 150, getHeight(), juce::Justification::centredLeft);
+        g.drawText (build::productName, 50, 0, 146, getHeight(), juce::Justification::centredLeft);
+    }
+
+    // Recessed obsidian pill housing behind the 4 view tabs.
+    const auto tabHousing = tabs.front().getBounds().getUnion (tabs.back().getBounds()).toFloat().expanded (3.0f, 3.0f);
+    if (! tabHousing.isEmpty())
+    {
+        g.setColour (theme::bg0);
+        g.fillRoundedRectangle (tabHousing, theme::controlRadius + 2.0f);
+        g.setColour (theme::line.withAlpha (0.85f));
+        g.drawRoundedRectangle (tabHousing, theme::controlRadius + 2.0f, 1.0f);
     }
 }
 
@@ -462,9 +479,13 @@ void StatusBar::frame()
 
 void StatusBar::paint (juce::Graphics& g)
 {
-    g.fillAll (theme::bg1);
+    const auto b = getLocalBounds().toFloat();
+    juce::ColourGradient grad (theme::bg1, 0.0f, 0.0f, theme::bg0, 0.0f, b.getBottom(), false);
+    g.setGradientFill (grad);
+    g.fillRect (b);
     g.setColour (theme::line);
-    g.drawHorizontalLine (0, 0.0f, static_cast<float> (getWidth()));
+    g.drawHorizontalLine (0, 0.0f, b.getWidth());
+
     auto area = getLocalBounds().reduced (12, 0);
     g.setFont (theme::font (theme::textSmall));
     g.setColour (theme::textSecondary);
@@ -474,8 +495,11 @@ void StatusBar::paint (juce::Graphics& g)
     auto midi = area.removeFromLeft (70);
     g.drawText (juce::String::fromUTF8 ("\xc2\xb7 ") + strings::statusMidi, midi.removeFromLeft (44),
                 juce::Justification::centredLeft);
-    g.setColour (midiLit ? theme::meterGreen : theme::line);
-    g.fillEllipse (midi.removeFromLeft (10).withSizeKeepingCentre (8, 8).toFloat());
+    const auto led = midi.removeFromLeft (12).withSizeKeepingCentre (7, 7).toFloat();
+    if (midiLit)
+        theme::drawGlow (g, led.getCentre(), 9.0f, theme::meterGreen, 0.55f);
+    g.setColour (midiLit ? theme::meterGreen : theme::lineBright.withAlpha (0.6f));
+    g.fillEllipse (led);
     g.setColour (theme::textPrimary);
     g.drawText (help, area, juce::Justification::centredLeft, true);
 }

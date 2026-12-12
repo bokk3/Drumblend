@@ -10,6 +10,8 @@ class DrumBlendLookAndFeel final : public juce::LookAndFeel_V4
 public:
     DrumBlendLookAndFeel();
 
+    juce::Typeface::Ptr getTypefaceForFont (const juce::Font& f) override;
+
     void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour& background, bool highlighted,
                                bool down) override;
     juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override;
@@ -37,5 +39,9 @@ public:
 
     void fillTextEditorBackground (juce::Graphics&, int width, int height, juce::TextEditor&) override;
     void drawTextEditorOutline (juce::Graphics&, int width, int height, juce::TextEditor&) override;
+    void drawTableHeaderBackground (juce::Graphics&, juce::TableHeaderComponent&) override;
+    void drawTableHeaderColumn (juce::Graphics&, juce::TableHeaderComponent&, const juce::String& columnName,
+                                int columnId, int width, int height, bool isMouseOver, bool isMouseDown,
+                                int columnFlags) override;
 };
 } // namespace drumblend

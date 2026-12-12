@@ -62,8 +62,11 @@ void BlendPad::paint (juce::Graphics& g)
     if (n < 2)
         return;
     const auto corners = blendpad::corners (n);
+    const auto centre = toScreen ({});
+    const auto& info = context.micSlots();
+    const auto puck = toScreen (blendpad::positionForShares (shares));
 
-    // Outline.
+    // Polygon outline & deep obsidian interior with luminous radial barycentric colour field.
     juce::Path outline;
     for (size_t i = 0; i < corners.size(); ++i)
     {
@@ -78,38 +81,82 @@ void BlendPad::paint (juce::Graphics& g)
         outline.closeSubPath();
         g.setColour (theme::bg0);
         g.fillPath (outline);
+
+        // Clipped luminous colour field + subtle acoustic geometry guides inside the polygon.
+        g.saveState();
+        g.reduceClipRegion (outline);
+        const auto fieldR = padArea().getWidth() * 0.85f;
+        for (size_t i = 0; i < corners.size(); ++i)
+        {
+            const auto p = toScreen (corners[i]);
+            const auto mc = context.micColour (slots[i]);
+            const auto strength = 0.10f + 0.24f * shares[i];
+            theme::drawGlow (g, p, fieldR, mc, strength);
+        }
+
+        // Subtle concentric target rings and center-to-vertex median lines.
+        const auto maxR = padArea().getWidth() * 0.45f;
+        g.setColour (theme::line.withAlpha (0.45f));
+        for (const float frac : { 0.33f, 0.66f })
+            g.drawEllipse (juce::Rectangle<float> (maxR * frac * 2.0f, maxR * frac * 2.0f).withCentre (centre), 0.8f);
+        for (size_t i = 0; i < corners.size(); ++i)
+            g.drawLine ({ centre, toScreen (corners[i]) }, 0.8f);
+
+        // Luminous energy filaments connecting active mics to the blend puck.
+        for (size_t i = 0; i < corners.size(); ++i)
+            if (shares[i] > 0.02f)
+            {
+                const auto p = toScreen (corners[i]);
+                const auto mc = context.micColour (slots[i]);
+                juce::ColourGradient beam (mc.withAlpha (0.55f * shares[i] + 0.12f), p.x, p.y,
+                                           theme::accentBright.withAlpha (0.45f * shares[i] + 0.10f), puck.x, puck.y,
+                                           false);
+                g.setGradientFill (beam);
+                g.drawLine ({ p, puck }, 1.0f + 1.4f * shares[i]);
+            }
+        g.restoreState();
     }
-    g.setColour (theme::line.brighter (0.2f));
-    g.strokePath (outline, juce::PathStrokeType (n > 2 ? 1.5f : 4.0f, juce::PathStrokeType::curved,
+
+    g.setColour (theme::lineBright.withAlpha (0.85f));
+    g.strokePath (outline, juce::PathStrokeType (n > 2 ? 1.5f : 4.5f, juce::PathStrokeType::curved,
                                                  juce::PathStrokeType::rounded));
 
-    // Corners: mic colour and short name (GUI-06: identity never by colour alone).
-    const auto& info = context.micSlots();
+    // Corners: glowing mic nodes + crisp short name & mono percentage (GUI-06).
     for (size_t i = 0; i < corners.size(); ++i)
     {
         const auto p = toScreen (corners[i]);
         const auto slot = slots[i];
-        g.setColour (context.micColour (slot));
-        g.fillEllipse (juce::Rectangle<float> (8.0f, 8.0f).withCentre (p));
-        const auto outward = p - toScreen ({});
+        const auto mc = context.micColour (slot);
+        theme::drawGlow (g, p, 14.0f + 10.0f * shares[i], mc, 0.25f + 0.35f * shares[i]);
+        g.setColour (mc);
+        g.fillEllipse (juce::Rectangle<float> (9.0f, 9.0f).withCentre (p));
+        g.setColour (theme::bg0);
+        g.drawEllipse (juce::Rectangle<float> (9.0f, 9.0f).withCentre (p), 1.2f);
+
+        const auto outward = p - centre;
         const auto length = outward.getDistanceFromOrigin();
-        auto labelPos = length > 0.0f ? p + outward * (16.0f / length) : p;
+        auto labelPos = length > 0.0f ? p + outward * (18.0f / length) : p;
         if (n == 2)
-            labelPos = p.translated (0.0f, -16.0f);
-        g.setFont (theme::font (theme::textSmall, true));
+            labelPos = p.translated (0.0f, -18.0f);
+        const auto labelRect =
+            juce::Rectangle<float> (72.0f, 15.0f).withCentre (labelPos).constrainedWithin (getLocalBounds().toFloat());
+        g.setColour (mc.brighter (0.15f));
+        g.setFont (theme::monoFont (10.5f, true));
         g.drawText (info[static_cast<size_t> (slot)].shortName + " " +
                         juce::String (juce::roundToInt (shares[i] * 100.0f)) + "%",
-                    juce::Rectangle<float> (64.0f, 14.0f).withCentre (labelPos), juce::Justification::centred);
+                    labelRect, juce::Justification::centred);
     }
 
-    // Puck (MIX-11: the shares' weighted mean of the corners).
-    const auto puck = toScreen (blendpad::positionForShares (shares));
+    // Luminous Blend Puck (MIX-11: shares' weighted mean of the corners).
+    theme::drawGlow (g, puck, dragging ? 24.0f : 18.0f, theme::accent, dragging ? 0.55f : 0.38f);
     g.setColour (theme::accent);
-    g.fillEllipse (juce::Rectangle<float> (14.0f, 14.0f).withCentre (puck));
+    g.fillEllipse (juce::Rectangle<float> (15.0f, 15.0f).withCentre (puck));
+    g.setColour (theme::accentBright);
+    g.fillEllipse (juce::Rectangle<float> (7.0f, 7.0f).withCentre (puck.translated (-1.0f, -1.0f)));
     g.setColour (theme::onAccent);
-    g.drawEllipse (juce::Rectangle<float> (14.0f, 14.0f).withCentre (puck), 1.5f);
+    g.drawEllipse (juce::Rectangle<float> (15.0f, 15.0f).withCentre (puck), 1.6f);
 
-    // MIX-12: while dragging, the puck shows the resulting percentages.
+    // MIX-12: while dragging, show frosted-obsidian telemetry pill above puck.
     if (dragging)
     {
         juce::StringArray parts;
@@ -118,12 +165,14 @@ void BlendPad::paint (juce::Graphics& g)
                 parts.add (info[static_cast<size_t> (slots[i])].shortName + " " +
                            juce::String (juce::roundToInt (shares[i] * 100.0f)));
         const auto text = parts.joinIntoString (juce::String::fromUTF8 (" \xc2\xb7 "));
-        const juce::Font font (theme::font (theme::textSmall, true));
-        const auto width = static_cast<float> (juce::GlyphArrangement::getStringWidthInt (font, text) + 12);
-        auto box = juce::Rectangle<float> (width, 18.0f).withCentre (puck.translated (0.0f, -20.0f));
+        const juce::Font font (theme::monoFont (10.5f, true));
+        const auto width = static_cast<float> (juce::GlyphArrangement::getStringWidthInt (font, text) + 14);
+        auto box = juce::Rectangle<float> (width, 20.0f).withCentre (puck.translated (0.0f, -22.0f));
         box = box.constrainedWithin (getLocalBounds().toFloat());
-        g.setColour (theme::bg2.withAlpha (0.92f));
-        g.fillRoundedRectangle (box, 4.0f);
+        g.setColour (theme::bg1Top.withAlpha (0.95f));
+        g.fillRoundedRectangle (box, 5.0f);
+        g.setColour (theme::accent.withAlpha (0.8f));
+        g.drawRoundedRectangle (box, 5.0f, 1.0f);
         g.setColour (theme::textPrimary);
         g.setFont (font);
         g.drawText (text, box, juce::Justification::centred);
@@ -445,8 +494,7 @@ void MicBlendPanel::showBlendMenu()
 
 void MicBlendPanel::paint (juce::Graphics& g)
 {
-    g.setColour (theme::bg1);
-    g.fillRoundedRectangle (getLocalBounds().toFloat(), theme::radius);
+    theme::drawCard (g, getLocalBounds().toFloat(), theme::radius);
 }
 
 void MicBlendPanel::resized()

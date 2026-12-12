@@ -84,13 +84,7 @@ public:
         rebuild();
     }
 
-    void paint (juce::Graphics& g) override
-    {
-        g.setColour (theme::bg1);
-        g.fillRoundedRectangle (getLocalBounds().toFloat(), theme::radius);
-        g.setColour (theme::line);
-        g.drawRoundedRectangle (getLocalBounds().toFloat(), theme::radius, 1.0f);
-    }
+    void paint (juce::Graphics& g) override { theme::drawCard (g, getLocalBounds().toFloat(), theme::radius); }
 
     void resized() override
     {
@@ -710,12 +704,8 @@ juce::Rectangle<int> SettingsPanel::panelBounds() const
 
 void SettingsPanel::paint (juce::Graphics& g)
 {
-    g.fillAll (juce::Colours::black.withAlpha (0.55f));
-    const auto panel = panelBounds().toFloat();
-    g.setColour (theme::bg1);
-    g.fillRoundedRectangle (panel, theme::radius);
-    g.setColour (theme::line);
-    g.drawRoundedRectangle (panel, theme::radius, 1.0f);
+    g.fillAll (juce::Colours::black.withAlpha (0.68f));
+    theme::drawCard (g, panelBounds().toFloat(), theme::radius + 2.0f);
 }
 
 void SettingsPanel::resized()

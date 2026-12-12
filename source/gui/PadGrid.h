@@ -37,6 +37,7 @@ public:
 private:
     void selectionChanged() override;
     void kitChanged() override;
+    void parametersChanged() override { kitChanged(); }
     void settingsChanged() override { kitChanged(); }
     void frame() override;
     int padAt (juce::Point<int> position) const;

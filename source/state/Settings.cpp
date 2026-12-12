@@ -190,6 +190,8 @@ juce::var Settings::toJson (const SettingsData& d)
     object->setProperty ("storageFormat", enumText (d.storageFormat, storageFormats));
     object->setProperty ("memoryBudgetMb", d.memoryBudgetMb);
     object->setProperty ("overBudgetPolicy", enumText (d.overBudgetPolicy, overBudgetPolicies));
+    if (d.lastSeenVersion.isNotEmpty())
+        object->setProperty ("lastSeenVersion", d.lastSeenVersion);
     return json;
 }
 
@@ -215,6 +217,8 @@ SettingsData Settings::fromJson (const juce::var& json)
     d.storageFormat = enumValue (json.getProperty ("storageFormat", {}), storageFormats, d.storageFormat);
     d.memoryBudgetMb = number (json, "memoryBudgetMb", d.memoryBudgetMb, 0, 131072);
     d.overBudgetPolicy = enumValue (json.getProperty ("overBudgetPolicy", {}), overBudgetPolicies, d.overBudgetPolicy);
+    if (const auto v = json.getProperty ("lastSeenVersion", {}); v.isString())
+        d.lastSeenVersion = v.toString();
     return d;
 }
 

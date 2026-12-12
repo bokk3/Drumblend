@@ -15,6 +15,8 @@
 set -euo pipefail
 
 VERSION="${1:-0.1.0}"
+# Apple pkgbuild requires a dotted numeric version (e.g. 0.2.0), while filenames/titles may include prerelease suffixes.
+PKG_VERSION="${VERSION%%-*}"
 BUILD_DIR="${2:-build}"
 OUT_DIR="${3:-dist}"
 PRODUCT_NAME="DrumBlend"
@@ -53,9 +55,12 @@ cp -R "${ARTEFACTS}/Standalone/${PRODUCT_NAME}.app" "${APP_ROOT}/Applications/"
 cp "${CLI_BIN}" "${CLI_ROOT}/usr/local/bin/drumblend-import"
 chmod +x "${CLI_ROOT}/usr/local/bin/drumblend-import"
 
-# Embed third-party notices in the app bundle's Resources if present.
+# Embed third-party notices and changelog in the app bundle's Resources if present.
 if [[ -f "THIRD_PARTY_NOTICES.md" ]]; then
   cp "THIRD_PARTY_NOTICES.md" "${APP_ROOT}/Applications/${PRODUCT_NAME}.app/Contents/Resources/"
+fi
+if [[ -f "CHANGELOG.md" ]]; then
+  cp "CHANGELOG.md" "${APP_ROOT}/Applications/${PRODUCT_NAME}.app/Contents/Resources/"
 fi
 
 sign_binary "${AU_ROOT}/Library/Audio/Plug-Ins/Components/${PRODUCT_NAME}.component"
@@ -65,25 +70,25 @@ sign_binary "${CLI_ROOT}/usr/local/bin/drumblend-import"
 
 pkgbuild --root "${AU_ROOT}" \
   --identifier "${BUNDLE_ID}.au" \
-  --version "${VERSION}" \
+  --version "${PKG_VERSION}" \
   --install-location "/" \
   "${WORK_DIR}/au.pkg"
 
 pkgbuild --root "${VST3_ROOT}" \
   --identifier "${BUNDLE_ID}.vst3" \
-  --version "${VERSION}" \
+  --version "${PKG_VERSION}" \
   --install-location "/" \
   "${WORK_DIR}/vst3.pkg"
 
 pkgbuild --root "${APP_ROOT}" \
   --identifier "${BUNDLE_ID}.standalone" \
-  --version "${VERSION}" \
+  --version "${PKG_VERSION}" \
   --install-location "/" \
   "${WORK_DIR}/standalone.pkg"
 
 pkgbuild --root "${CLI_ROOT}" \
   --identifier "${BUNDLE_ID}.cli" \
-  --version "${VERSION}" \
+  --version "${PKG_VERSION}" \
   --install-location "/" \
   "${WORK_DIR}/cli.pkg"
 
@@ -110,10 +115,10 @@ cat > "${WORK_DIR}/Distribution.xml" <<EOF
   <choice id="cli" title="Command-line Importer (drumblend-import)" selected="true">
     <pkg-ref id="${BUNDLE_ID}.cli"/>
   </choice>
-  <pkg-ref id="${BUNDLE_ID}.au" version="${VERSION}">au.pkg</pkg-ref>
-  <pkg-ref id="${BUNDLE_ID}.vst3" version="${VERSION}">vst3.pkg</pkg-ref>
-  <pkg-ref id="${BUNDLE_ID}.standalone" version="${VERSION}">standalone.pkg</pkg-ref>
-  <pkg-ref id="${BUNDLE_ID}.cli" version="${VERSION}">cli.pkg</pkg-ref>
+  <pkg-ref id="${BUNDLE_ID}.au" version="${PKG_VERSION}">au.pkg</pkg-ref>
+  <pkg-ref id="${BUNDLE_ID}.vst3" version="${PKG_VERSION}">vst3.pkg</pkg-ref>
+  <pkg-ref id="${BUNDLE_ID}.standalone" version="${PKG_VERSION}">standalone.pkg</pkg-ref>
+  <pkg-ref id="${BUNDLE_ID}.cli" version="${PKG_VERSION}">cli.pkg</pkg-ref>
 </installer-gui-script>
 EOF
 

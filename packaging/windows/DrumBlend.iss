@@ -63,8 +63,9 @@ Source: "{#BuildDir}\DrumBlend_artefacts\Release\Standalone\{#AppName}.exe"; Des
 ; CLI importer
 Source: "{#BuildDir}\drumblend-import_artefacts\Release\drumblend-import.exe"; DestDir: "{app}"; Components: cli; Flags: ignoreversion
 
-; Documentation and third-party notices (referenced in Settings -> About)
+; Documentation, changelog, and third-party notices (referenced in Settings -> About)
 Source: "{#RepoRoot}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#RepoRoot}\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoRoot}\docs\MANUAL.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

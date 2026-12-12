@@ -39,6 +39,9 @@ struct SettingsData
     engine::StorageFormat storageFormat = engine::StorageFormat::float32; // MEM-02
     int memoryBudgetMb = 0;                                               // 0 = auto 50 % RAM, min 1 GB (MEM-04)
     engine::OverBudgetPolicy overBudgetPolicy = engine::OverBudgetPolicy::reduceRrThenInt16; // MEM-06
+
+    // Offline update notification tracking (last full version seen by the editor).
+    juce::String lastSeenVersion;
 };
 
 class Settings : public juce::ChangeBroadcaster, private juce::Timer

@@ -500,6 +500,23 @@ void StatusBar::paint (juce::Graphics& g)
         theme::drawGlow (g, led.getCentre(), 9.0f, theme::meterGreen, 0.55f);
     g.setColour (midiLit ? theme::meterGreen : theme::lineBright.withAlpha (0.6f));
     g.fillEllipse (led);
+
+    // Subtle tabular mono version badge pinned to the right edge (clear of the resize corner).
+    area.removeFromRight (16);
+    const auto verText = juce::String ("v") + build::versionFull;
+    const juce::Font verFont (theme::monoFont (10.0f));
+    const auto verWidth = juce::GlyphArrangement::getStringWidthInt (verFont, verText) + 12;
+    const auto verArea = area.removeFromRight (verWidth).withSizeKeepingCentre (verWidth, 16).toFloat();
+    g.setColour (theme::bg2.withAlpha (0.65f));
+    g.fillRoundedRectangle (verArea, 4.0f);
+    g.setColour (theme::line.withAlpha (0.75f));
+    g.drawRoundedRectangle (verArea, 4.0f, 0.75f);
+    g.setColour (theme::textSecondary);
+    g.setFont (verFont);
+    g.drawText (verText, verArea, juce::Justification::centred, false);
+    area.removeFromRight (8);
+
+    g.setFont (theme::font (theme::textSmall));
     g.setColour (theme::textPrimary);
     g.drawText (help, area, juce::Justification::centredLeft, true);
 }

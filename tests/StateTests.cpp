@@ -592,3 +592,12 @@ TEST_CASE ("ST-09: offline render waits for pending sample loads", "[state][engi
     CHECK (maxAbs (out, 0, 2048) > 0.05f);
     rig.processor.setNonRealtime (false);
 }
+
+TEST_CASE ("Settings round-trip lastSeenVersion for offline upgrade notices", "[state]")
+{
+    state::SettingsData d;
+    d.lastSeenVersion = "0.2.0-studio.1";
+    const auto restored = state::Settings::fromJson (state::Settings::toJson (d));
+    CHECK (restored.lastSeenVersion == "0.2.0-studio.1");
+    CHECK (state::Settings::same (d, restored));
+}

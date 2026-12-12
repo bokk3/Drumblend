@@ -193,3 +193,59 @@ jobs:
             build/drumblend-import_artefacts/${{ env.BUILD_TYPE }}
             dist
           if-no-files-found: ignore
+
+  release:
+    name: Publish GitHub Release
+    needs: [format, build]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Windows artefacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.PLUGIN_NAME }}-Windows
+          path: release-win
+
+      - name: Download macOS artefacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.PLUGIN_NAME }}-macOS
+          path: release-mac
+
+      - name: Assemble release assets and notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          find release-win release-mac -type f \( -name '*.exe' -o -name '*.pkg' \) -path '*/dist/*' -exec cp {} release-assets/ \;
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          VERSION="${GITHUB_REF_NAME#v}"
+          python3 - "${VERSION}" <<'PY' > release-notes.md
+          import re, sys
+          ver = sys.argv[1]
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          m = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
+          if m and m.group(1).strip():
+              print(m.group(1).strip())
+          else:
+              print(f"Release {ver}. See CHANGELOG.md for details.")
+          PY
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          PRERELEASE_FLAG=""
+          if [[ "${TAG}" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          gh release create "${TAG}" release-assets/* \
+            --title "DrumBlend ${TAG}" \
+            --notes-file release-notes.md \
+            ${PRERELEASE_FLAG}

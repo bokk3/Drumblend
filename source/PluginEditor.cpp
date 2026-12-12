@@ -1,5 +1,6 @@
 #include "PluginEditor.h"
 
+#include "BuildInfo.h"
 #include "PluginProcessor.h"
 #include "gui/AlignView.h"
 #include "gui/BrowserView.h"
@@ -221,10 +222,23 @@ DrumBlendEditor::DrumBlendEditor (DrumBlendProcessor& processorToEdit)
     };
 
     // MEM-06: show headless over-budget banner if the session hit the hard limit before the editor opened.
-    if (const auto banner = drumBlendProcessor.getKit().getMemoryBanner(); banner.isNotEmpty())
+    const auto banner = drumBlendProcessor.getKit().getMemoryBanner();
+    if (banner.isNotEmpty())
     {
         statusBar->showMessage (banner);
         drumBlendProcessor.getKit().clearMemoryBanner();
+    }
+
+    // Offline upgrade notice: when a newer version opens for the first time, tell the user once in the status bar.
+    const juce::String currentVersion (build::versionFull);
+    const auto previousVersion = drumBlendProcessor.getSettings().get().lastSeenVersion;
+    if (previousVersion != currentVersion)
+    {
+        if (previousVersion.isNotEmpty() && banner.isEmpty())
+            statusBar->showMessage (juce::String ("Updated to ") + build::productName + " " + currentVersion +
+                                    " (was " + previousVersion + ")");
+        drumBlendProcessor.getSettings().update ([currentVersion] (state::SettingsData& d)
+                                                 { d.lastSeenVersion = currentVersion; });
     }
 }
 

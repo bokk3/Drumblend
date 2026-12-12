@@ -106,7 +106,7 @@ struct Int16Channel
     const std::int16_t* zero = nullptr; // points to sample 0
 
     explicit Int16Channel (const MicAudio& mic, int ch) noexcept
-        : zero (reinterpret_cast<const std::int16_t*> (mic.channelBytes (ch)) + samplePadding)
+        : zero (mic.channelInt16 (ch))
     {
     }
     inline float at (juce::int64 index) const noexcept { return static_cast<float> (zero[index]) * (1.0f / 32768.0f); }

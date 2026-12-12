@@ -7,6 +7,8 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <cstddef>
+
 // State shared by every view of one editor (SPEC §14): the selection (GUI-23), the frame clock that drives meters and
 // animations (GUI-04), change notifications from the kit and the parameters, meter ballistics, and small helpers.
 // The GUI reads engine data only through atomics (meters, pad activity) and edits through the kit and the

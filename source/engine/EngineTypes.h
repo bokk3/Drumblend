@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace drumblend::engine
@@ -62,7 +63,7 @@ enum class StorageFormat : std::uint8_t
     int16    // 2 bytes/sample + TPDF dither (-50 % "Eco", dither applied once at load)
 };
 
-inline constexpr size_t bytesPerSample (StorageFormat format) noexcept
+inline constexpr std::size_t bytesPerSample (StorageFormat format) noexcept
 {
     switch (format)
     {

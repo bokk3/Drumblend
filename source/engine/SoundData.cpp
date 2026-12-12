@@ -189,7 +189,7 @@ void MicAudio::encodeFromPadded (const juce::AudioBuffer<float>& padded, juce::i
         else // StorageFormat::int16 + TPDF dither applied once at load (MEM-02, T-MEM-4)
         {
             DitherRng rng { ditherSeed ^ (static_cast<std::uint32_t> (ch + 1) * 0x9e3779b9u) };
-            auto* out16 = reinterpret_cast<std::int16_t*> (dst);
+            auto* out16 = static_cast<std::int16_t*> (static_cast<void*> (dst));
             for (juce::int64 i = samplePadding; i < std::min<juce::int64> (avail, samplePadding + fileLength); ++i)
             {
                 const auto dithered = static_cast<double> (src[i]) * 32768.0 + static_cast<double> (rng.tpdf());

@@ -199,12 +199,12 @@ DrumBlendEditor::DrumBlendEditor (DrumBlendProcessor& processorToEdit)
     drumBlendProcessor.getKit().onOverBudget =
         [safe = juce::Component::SafePointer<DrumBlendEditor> (this)] (state::OverBudgetRequest req)
     {
-        auto show = [safe, req = std::move (req)]() mutable
+        auto show = [safe, request = std::move (req)]() mutable
         {
             if (safe == nullptr)
                 return;
             safe->overBudgetOverlay =
-                std::make_unique<OverBudgetDialog> (std::move (req),
+                std::make_unique<OverBudgetDialog> (std::move (request),
                                                     [safe]
                                                     {
                                                         juce::MessageManager::callAsync (

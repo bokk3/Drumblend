@@ -6,8 +6,10 @@
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -37,7 +39,16 @@ struct MicAudio
     const float* channelFloat (int ch) const noexcept
     {
         const auto c = std::clamp (ch, 0, std::max (0, channels - 1));
-        return reinterpret_cast<const float*> (storage.data()) +
+        return static_cast<const float*> (static_cast<const void*> (storage.data())) +
+               static_cast<size_t> (c) * static_cast<size_t> (totalFrames) + samplePadding;
+    }
+
+    // Pointer to sample 0 of a channel when format == int16; valid indices are [-samplePadding, length +
+    // samplePadding).
+    const std::int16_t* channelInt16 (int ch) const noexcept
+    {
+        const auto c = std::clamp (ch, 0, std::max (0, channels - 1));
+        return static_cast<const std::int16_t*> (static_cast<const void*> (storage.data())) +
                static_cast<size_t> (c) * static_cast<size_t> (totalFrames) + samplePadding;
     }
 
@@ -58,7 +69,7 @@ struct MicAudio
         switch (format)
         {
             case StorageFormat::float32:
-                return reinterpret_cast<const float*> (base)[offset];
+                return static_cast<const float*> (static_cast<const void*> (base))[offset];
             case StorageFormat::int24:
             {
                 const auto* p = base + offset * 3;
@@ -69,7 +80,7 @@ struct MicAudio
             }
             case StorageFormat::int16:
             {
-                const auto raw = reinterpret_cast<const std::int16_t*> (base)[offset];
+                const auto raw = static_cast<const std::int16_t*> (static_cast<const void*> (base))[offset];
                 return static_cast<float> (raw) * (1.0f / 32768.0f);
             }
         }

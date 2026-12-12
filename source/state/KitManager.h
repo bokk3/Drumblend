@@ -9,6 +9,7 @@
 #include <juce_events/juce_events.h>
 
 #include <condition_variable>
+#include <cstddef>
 #include <mutex>
 #include <optional>
 

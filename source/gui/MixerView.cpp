@@ -2,6 +2,7 @@
 
 #include "PluginProcessor.h"
 #include "engine/Blend.h"
+#include "gui/Dialogs.h"
 #include "gui/Theme.h"
 #include "state/BlendCommands.h"
 #include "state/Parameters.h"
@@ -175,7 +176,9 @@ public:
             const auto slot = row.slot;
             const auto& info = context.micSlots()[static_cast<size_t> (slot)];
             row.value->setLabel (info.shortName.substring (0, 1));
-            row.value->setColour (context.micColour (slot));
+            row.value->setColour (info.purged ? theme::textSecondary.withAlpha (0.4f) : context.micColour (slot));
+            row.value->setAlpha (info.purged ? 0.45f : 1.0f);
+            row.polarity->setAlpha (info.purged ? 0.45f : 1.0f);
             row.polarity->setToggleState (context.kit.isMicPolarityFlipped (pad, row.micId),
                                           juce::dontSendNotification);
             row.polarity->onClick = [this, id = row.micId, b = row.polarity.get()]
@@ -185,6 +188,8 @@ public:
             auto* parameters = &context.parameters;
             auto* kit = &context.kit;
             const auto padIndex = pad;
+            if (auto* param = parameters->getParameter (params::padMicId (padIndex, slot)))
+                spec.parameterIndex = param->getParameterIndex();
             if (free)
             {
                 spec.range = { 0.0f, 1.0f };
@@ -358,7 +363,28 @@ public:
         mute.setTooltip (strings::tipMute);
         solo.setTooltip (strings::tipSolo);
         solo.onAltClick = [this] { exclusiveSolo (context.parameters, micSoloIds(), slot); };
-        for (juce::Component* comp : std::initializer_list<juce::Component*> { &fader, &mute, &solo })
+        purgeButton.setButtonText (strings::purgeMic);
+        purgeButton.setTooltip (strings::tipPurgeMic);
+        purgeButton.onClick = [this]
+        {
+            const bool currentlyPurged = context.kit.isMicSlotPurged (slot);
+            if (currentlyPurged)
+            {
+                context.kit.setMicSlotPurged (slot, false);
+                return;
+            }
+            // MXR-06: confirm if any pad uses this mic above 0 %.
+            if (context.processor.isMicSlotActiveOnAnyPad (slot))
+            {
+                dialogs::confirm (this, strings::purgeConfirmTitle, strings::purgeConfirmPrompt, strings::purgeMic,
+                                  [this] { context.kit.setMicSlotPurged (slot, true); });
+            }
+            else
+            {
+                context.kit.setMicSlotPurged (slot, true);
+            }
+        };
+        for (juce::Component* comp : std::initializer_list<juce::Component*> { &fader, &mute, &solo, &purgeButton })
             addAndMakeVisible (comp);
         refresh();
     }
@@ -368,7 +394,13 @@ public:
         const auto& info = context.micSlots()[static_cast<size_t> (slot)];
         name = info.shortName.isNotEmpty() ? info.shortName : "Mic " + juce::String (slot + 1);
         used = info.used;
+        purged = info.purged;
         setTitle ("Mic " + juce::String (slot + 1) + " " + info.name);
+        purgeButton.setButtonText (purged ? strings::purgedBadge : strings::purgeMic);
+        purgeButton.setTooltip (purged ? strings::tipUnpurgeMic : strings::tipPurgeMic);
+        purgeButton.setColour (juce::TextButton::buttonColourId, purged ? theme::warning : theme::bg1);
+        purgeButton.setColour (juce::TextButton::textColourOffId, purged ? theme::bg0 : theme::textSecondary);
+        fader.setAlpha (purged ? 0.4f : 1.0f);
         repaint();
     }
 
@@ -378,10 +410,10 @@ public:
         g.setColour (theme::bg2);
         g.fillRoundedRectangle (b, 4.0f);
         auto top = b.removeFromTop (22.0f).reduced (4.0f, 4.0f);
-        g.setColour (context.micColour (slot).withAlpha (used ? 1.0f : 0.4f));
+        g.setColour (context.micColour (slot).withAlpha (used && ! purged ? 1.0f : 0.35f));
         g.fillRoundedRectangle (top.removeFromLeft (6.0f), 2.0f);
         top.removeFromLeft (3.0f);
-        g.setColour (used ? theme::textPrimary : theme::textSecondary);
+        g.setColour (used && ! purged ? theme::textPrimary : theme::textSecondary);
         g.setFont (theme::font (theme::textSmall, true));
         g.drawFittedText (used ? name : name + " " + strings::unusedMic, top.toNearestInt(),
                           juce::Justification::centredLeft, 1, 0.7f);
@@ -394,7 +426,9 @@ public:
         auto buttons = area.removeFromTop (18);
         mute.setBounds (buttons.removeFromLeft (buttons.getWidth() / 2).reduced (1, 0));
         solo.setBounds (buttons.reduced (1, 0));
-        area.removeFromTop (6);
+        area.removeFromTop (3);
+        purgeButton.setBounds (area.removeFromTop (18).reduced (1, 0));
+        area.removeFromTop (4);
         fader.setBounds (area.withTrimmedBottom (18));
     }
 
@@ -403,8 +437,10 @@ private:
     const int slot;
     ValueControl fader;
     ParameterToggle mute, solo;
+    juce::TextButton purgeButton;
     juce::String name;
     bool used = false;
+    bool purged = false;
 };
 
 // ---------------------------------------------------------------------------------------------------------------------

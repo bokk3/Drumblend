@@ -6,6 +6,7 @@
 #include "dsp/LagEstimator.h"
 #include "import/DemoLibrary.h"
 #include "import/ImportPlan.h"
+#include "import/ImportSession.h"
 #include "import/Importer.h"
 #include "import/LibraryWriter.h"
 #include "import/SourceScanner.h"
@@ -489,4 +490,192 @@ TEST_CASE ("T-IMP-8: an interrupted write never damages the existing library", "
         for (const auto& hit : layer.rr)
             for (const auto& [mic, path] : hit.files)
                 CHECK ((temp / "lib").getChildFile (path).existsAsFile());
+}
+
+TEST_CASE ("Convert reference to consolidate and back re-writes sounds (LIB-21, IMP-04)", "[import][write]")
+{
+    TempFolder temp;
+    demo::Spec spec;
+    spec.sounds.resize (1);
+    demo::generate (spec, temp / "src");
+
+    // 1. Import in reference mode.
+    auto req = requestFor (temp / "src", temp / "lib");
+    req.profile.outputMode = OutputMode::reference;
+    const auto ref = runImport (req);
+    REQUIRE (ref.written);
+    CHECK (ref.library.import.outputMode == "reference");
+
+    // 2. Convert to consolidate with incremental = true: must re-write sounds, not reuse reference paths.
+    req.incremental = true;
+    req.profile.outputMode = OutputMode::consolidate;
+    const auto cons = runImport (req);
+    REQUIRE (cons.written);
+    CHECK (cons.stats.soundsReused == 0);
+    CHECK (cons.stats.soundsAnalysed == 1);
+    CHECK (cons.library.import.outputMode == "consolidate");
+    for (const auto& layer : cons.sounds[0].layers)
+        for (const auto& hit : layer.rr)
+            for (const auto& [mic, path] : hit.files)
+            {
+                CHECK (path.startsWith ("Sounds/"));
+                CHECK ((temp / "lib").getChildFile (path).existsAsFile());
+            }
+
+    // 3. Convert back to reference with incremental = true: must re-write paths back to source files.
+    req.profile.outputMode = OutputMode::reference;
+    const auto back = runImport (req);
+    REQUIRE (back.written);
+    CHECK (back.stats.soundsReused == 0);
+    CHECK (back.stats.soundsAnalysed == 1);
+    CHECK (back.library.import.outputMode == "reference");
+    for (const auto& layer : back.sounds[0].layers)
+        for (const auto& hit : layer.rr)
+            for (const auto& [mic, path] : hit.files)
+                CHECK_FALSE (path.startsWith ("Sounds/"));
+}
+
+TEST_CASE ("Import fixes: QA-02 onset-align, IMP-04 stale overrides, IMP-09 user attribution", "[import][checks]")
+{
+    // QA-02 offers onset-align in the check catalogue (IMP-16).
+    const auto* qa02 = findCheck ("QA-02");
+    REQUIRE (qa02 != nullptr);
+    CHECK (qa02->actions.contains ("onset-align"));
+
+    TempFolder temp;
+    demo::Spec spec;
+    spec.sounds.resize (1);
+    spec.breakage = demo::Breakage::individuallyTrimmed;
+    demo::generate (spec, temp / "src");
+
+    // Explicit profile fix -> by == "user" (IMP-09).
+    auto req = requestFor (temp / "src", temp / "lib");
+    req.profile.fixes["QA-01"] = "pad";
+    req.profile.fixes["QA-02"] = "resync";
+    const auto resynced = runImport (req);
+    REQUIRE (resynced.written);
+    bool foundUserCorrection = false;
+    for (const auto& layer : resynced.sounds[0].layers)
+        for (const auto& hit : layer.rr)
+            for (const auto& [mic, corr] : hit.corrections)
+                if (corr.check.contains ("QA-02"))
+                    foundUserCorrection = foundUserCorrection || (corr.by == "user");
+    CHECK (foundUserCorrection);
+
+    // onset-align sets asRecordedAvailable = false (IMP-16).
+    req.profile.fixes["QA-02"] = "onset-align";
+    req.incremental = false;
+    const auto onsetAligned = runImport (req);
+    REQUIRE (onsetAligned.written);
+    CHECK_FALSE (onsetAligned.sounds[0].asRecordedAvailable);
+
+    // IMP-04: a saved override that no longer applies is flagged as a warning on re-import.
+    auto* badOverride = new juce::DynamicObject();
+    badOverride->setProperty ("calibration.nonexistent_mic.trimDb", 3.0);
+    req.overrides["Kick_Deep"] = juce::var (badOverride);
+    const auto withStale = runImport (req);
+    REQUIRE (withStale.written);
+    const bool flaggedStale = std::any_of (withStale.issues.begin(), withStale.issues.end(),
+                                           [] (const Issue& i) { return i.check == "IMP-04"; });
+    CHECK (flaggedStale);
+}
+
+TEST_CASE ("Wizard and CLI produce byte-identical sound manifests with layer overrides and per-hit Review corrections",
+           "[import][layers][parity]")
+{
+    TempFolder temp;
+    demo::Spec spec;
+    spec.sounds = demo::Spec::defaultSounds();
+    demo::generate (spec, temp / "src");
+
+    // 1. Run via ImportSession (Wizard path) with loudness measurement, template, per-sound override and Review edits.
+    ImportSession session;
+    session.sourceFolder = temp / "src";
+    session.libraryRoot = temp / "lib-wizard";
+    REQUIRE (session.scan (true).wasOk());
+    REQUIRE (session.measureLoudness (nullptr, nullptr).wasOk());
+    CHECK (session.hasMeasuredLoudness());
+
+    ImportPlan plan;
+    std::vector<float> hitLufs;
+    REQUIRE (session.planWithLoudness (plan, hitLufs).wasOk());
+    REQUIRE (plan.sounds.size() == 2);
+    CHECK (hitLufs.size() == plan.hits.size());
+
+    // Apply a built-in template to one category (LAY-07).
+    const auto tmpl = LayerSetup::builtInTemplates().front();
+    session.applyLayerTemplate (tmpl, "Snare");
+    CHECK (session.profile.layerSetup.soundOverrides.count ("Snare_Brass") == 1);
+
+    // Apply per-sound overrides on Kick_Deep: exclude 1 hit, rename layer 0, custom velocity ranges (LAY-03/04).
+    const auto kickIt =
+        std::find_if (plan.sounds.begin(), plan.sounds.end(), [] (const PlanSound& s) { return s.id == "Kick_Deep"; });
+    REQUIRE (kickIt != plan.sounds.end());
+    SoundLayerOverride kickOv;
+    kickOv.excludedHits.push_back (plan.hits[static_cast<size_t> (kickIt->hits.front())].key);
+    kickOv.layerNames = { "SoftKick", "MidKick", "HardKick" };
+    kickOv.rangeStrategy = RangeStrategy::custom;
+    kickOv.customRanges = { { 1, 40 }, { 41, 90 }, { 91, 127 } };
+    session.profile.layerSetup.soundOverrides["Kick_Deep"] = kickOv;
+
+    const auto analysed = session.analyse (nullptr, nullptr);
+    REQUIRE (analysed.error.isEmpty());
+    REQUIRE (analysed.blockingIssues == 0);
+
+    // Per-mic confidence override + per-hit Review correction override on a hit with no prior auto-correction (GUI-55).
+    const auto refMic = analysed.library.mics.front().id;
+    session.setOverride ("Kick_Deep", "calibration/" + refMic + "/alignConfidence", 0.77);
+    session.setOverride ("Kick_Deep", "layers/0/rr/0/corrections/" + refMic + "/startOffset", 3.5);
+    session.setOverride ("Kick_Deep", "layers/0/rr/0/corrections/" + refMic + "/gainDb", -1.5);
+    session.setOverride ("Kick_Deep", "layers/0/rr/0/corrections/" + refMic + "/polarity", -1);
+    session.setOverride ("Kick_Deep", "layers/0/rr/0/corrections/" + refMic + "/dc", 0.012);
+    session.setOverride ("Kick_Deep", "layers/0/rr/0/corrections/" + refMic + "/by", juce::String ("user"));
+
+    const auto wizardResult = session.write (nullptr, nullptr);
+    REQUIRE (wizardResult.written);
+
+    // Verify overrides actually landed in the written Kick_Deep sound.json.
+    library::SoundDefinition kickDef;
+    REQUIRE (library::manifest::readFile (temp / "lib-wizard/Sounds/Kick/Kick_Deep/sound.json", kickDef).wasOk());
+    CHECK (kickDef.layers.size() == 3);
+    CHECK (kickDef.layers[0].name == "SoftKick");
+    CHECK (kickDef.layers[0].velLo == 1);
+    CHECK (kickDef.layers[0].velHi == 40);
+    CHECK (kickDef.layers[1].velLo == 41);
+    CHECK (kickDef.layers[1].velHi == 90);
+    CHECK (kickDef.layers[2].velLo == 91);
+    CHECK (kickDef.layers[2].velHi == 127);
+    CHECK (kickDef.calibration.at (refMic).alignConfidence == Catch::Approx (0.77f));
+    REQUIRE (kickDef.layers[0].rr[0].corrections.count (refMic) == 1);
+    const auto& corr = kickDef.layers[0].rr[0].corrections.at (refMic);
+    CHECK (corr.startOffset == Catch::Approx (3.5));
+    CHECK (corr.gainDb == Catch::Approx (-1.5f));
+    CHECK (corr.polarity == -1);
+    CHECK (corr.dc == Catch::Approx (0.012f));
+    CHECK (corr.by == "user");
+
+    // Invalid override path is still rejected.
+    auto* invalidObj = new juce::DynamicObject();
+    invalidObj->setProperty ("calibration/nonexistent/trimDb", 2.0);
+    kickDef.overrides = juce::var (invalidObj);
+    CHECK_FALSE (library::manifest::applyOverrides (kickDef).isEmpty());
+
+    // 2. Run via runImport (CLI path) loading the saved import-profile.dbimport + same overrides.
+    ImportProfile savedProfile;
+    REQUIRE (loadProfile (ImportSession::profileFileOf (temp / "lib-wizard"), savedProfile).wasOk());
+    ImportRequest cliReq;
+    cliReq.sourceFolder = temp / "src";
+    cliReq.libraryRoot = temp / "lib-cli";
+    cliReq.profile = savedProfile;
+    cliReq.overrides = session.overrides;
+    cliReq.dryRun = false;
+    cliReq.incremental = false;
+    const auto cliResult = runImport (cliReq);
+    REQUIRE (cliResult.written);
+
+    // Sound manifests must be byte-identical between Wizard and CLI (IMP-02 / LAY-03).
+    CHECK (bytesOf (temp / "lib-wizard/Sounds/Kick/Kick_Deep/sound.json") ==
+           bytesOf (temp / "lib-cli/Sounds/Kick/Kick_Deep/sound.json"));
+    CHECK (bytesOf (temp / "lib-wizard/Sounds/Snare/Snare_Brass/sound.json") ==
+           bytesOf (temp / "lib-cli/Sounds/Snare/Snare_Brass/sound.json"));
 }

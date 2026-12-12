@@ -26,6 +26,16 @@ Manual host test log (SPEC §17.3). One row per run. Result: ✅ pass · ⚠️ 
 6. Change the buffer size and sample rate during playback; bounce/export right after opening the project (no missing hits, ST-09).
 7. Save, close, reopen: the pads reload their sounds and settings.
 
+## M7 memory & edge cases test
+
+Part of the M7 Definition of Done (§19): host checklist items 11 and 14 (§17.3).
+
+1. **(11) Ten instances with the same kit**, in Logic and FL Studio: load the same library and kit across 10 tracks/channels. Verify in Activity Monitor / Task Manager and Settings → Memory that sample RAM is shared once across instances in the same process (note: out-of-process AU sandboxes in Logic share per process per MEM-12).
+2. **(14) Over-budget behaviour**: lower Settings → Memory → *Memory budget* below the size of a kit, then load a kit with the editor open — verify the non-modal *Memory budget exceeded* dialog offers *Switch to Int24 / Int16 Eco*, *Keep 2 RRs/layer*, *Purge 0% mics*, *Load anyway*, and *Cancel*. Save a project, close the editor, reopen when exceeding the hard limit — verify headless over-budget policy applies without dropping velocity layers and displays the status banner when the editor opens.
+3. **Storage formats (MEM-02)**: switch Settings → Memory → *Storage format* between *Float32*, *Int24 (−25%)*, and *Int16 Eco (−50%)* — verify pads reload cleanly, RAM readout drops by ~25% / ~50%, and audio stays clean.
+4. **Manual mic purge (MXR-06, MEM-11)**: click *Purge* on a Mic VCA strip in Mixer — confirm when a pad uses it > 0%, verify RAM drops, strip shows *Purged - click*, raising weight or VCA automation stays silent, and clicking the badge reloads the mic.
+5. **Changed/missing files after import (MEM-14/15)**: modify a referenced WAV's mtime, reload — verify pad shows *(changed)* and still plays; unplug/rename a library folder — verify pad shows *(missing)* and kit settings stay intact.
+
 ## M5b import & library test
 
 Part of the M5b Definition of Done (§19).

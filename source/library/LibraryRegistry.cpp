@@ -58,8 +58,19 @@ RegistryEntry fromVar (const juce::var& v)
 bool holdsLibrary (const RegistryEntry& e)
 {
     LibraryDefinition definition;
-    return manifest::readFile (e.root.getChildFile ("library.json"), definition).wasOk() &&
-           definition.id == e.libraryId;
+    if (manifest::readFile (e.root.getChildFile ("library.json"), definition).failed() || definition.id != e.libraryId)
+        return false;
+    // LIB-22: a reference-in-place library is offline when its source recordings folder cannot be reached.
+    if (e.outputMode == "reference" && ! e.sourceFolders.isEmpty())
+    {
+        bool anySource = false;
+        for (const auto& folder : e.sourceFolders)
+            if (juce::File (folder).isDirectory())
+                anySource = true;
+        if (! anySource)
+            return false;
+    }
+    return true;
 }
 } // namespace
 
@@ -223,6 +234,104 @@ juce::Result LibraryRegistry::rename (const juce::String& libraryId, const juce:
     definition.name = newName.trim();
     if (auto r = manifest::writeJsonFile (json, manifest::toVar (definition)); r.failed())
         return r;
+    return addOrUpdate (entry->root);
+}
+
+juce::Result LibraryRegistry::updateMicMetadata (const juce::String& libraryId,
+                                                 const std::vector<MicDefinition>& updatedMics,
+                                                 const juce::String& referenceMic)
+{
+    const auto entry = find (libraryId);
+    if (! entry.has_value())
+        return juce::Result::fail ("No such library");
+
+    const auto json = entry->root.getChildFile ("library.json");
+    LibraryDefinition definition;
+    if (auto r = manifest::readFile (json, definition); r.failed())
+        return r;
+
+    // MIC-10: only metadata and order may change without re-importing; IDs and channel counts must stay identical.
+    if (updatedMics.size() != definition.mics.size())
+        return juce::Result::fail ("Changing mic IDs or channel counts requires re-importing the library (MIC-10).");
+
+    juce::StringArray seenIds;
+    std::vector<MicDefinition> validated;
+    validated.reserve (updatedMics.size());
+    for (const auto& candidate : updatedMics)
+    {
+        const auto* existing = definition.findMic (candidate.id);
+        if (existing == nullptr || seenIds.contains (candidate.id) || existing->channels != candidate.channels)
+            return juce::Result::fail (
+                "Changing mic IDs or channel counts requires re-importing the library (MIC-10).");
+        seenIds.add (candidate.id);
+        auto cleaned = candidate;
+        cleaned.id = existing->id;
+        cleaned.channels = existing->channels;
+        cleaned.name = cleaned.name.trim().isNotEmpty() ? cleaned.name.trim() : existing->name;
+        cleaned.shortName =
+            cleaned.shortName.trim().isNotEmpty() ? cleaned.shortName.trim().substring (0, 4) : existing->shortName;
+        cleaned.defaultWeight = juce::jlimit (0.0f, 1.0f, cleaned.defaultWeight);
+        validated.push_back (std::move (cleaned));
+    }
+
+    auto refMic = referenceMic.trim();
+    if (refMic.isEmpty())
+        refMic = definition.referenceMic;
+    if (! seenIds.contains (refMic) && ! validated.empty())
+        refMic = validated.front().id;
+
+    definition.mics = validated;
+    definition.referenceMic = refMic;
+    if (auto r = manifest::writeJsonFile (json, manifest::toVar (definition)); r.failed())
+        return r;
+
+    // Keep import-profile.dbimport in sync if present so future re-imports preserve the edited metadata.
+    const auto profileFile = entry->root.getChildFile ("import-profile.dbimport");
+    if (profileFile.existsAsFile())
+    {
+        juce::var parsed;
+        if (juce::JSON::parse (profileFile.loadFileAsString(), parsed).wasOk())
+        {
+            if (auto* rootObj = parsed.getDynamicObject())
+            {
+                if (const auto* existingMics = rootObj->getProperty ("mics").getArray())
+                {
+                    std::map<juce::String, juce::var> byId;
+                    std::vector<juce::var> excludedMics;
+                    for (const auto& m : *existingMics)
+                    {
+                        const auto id = m.getProperty ("id", {}).toString();
+                        if (seenIds.contains (id))
+                            byId[id] = m;
+                        else
+                            excludedMics.push_back (m);
+                    }
+                    juce::Array<juce::var> reordered;
+                    for (const auto& mic : validated)
+                    {
+                        auto it = byId.find (mic.id);
+                        juce::var item = it != byId.end() ? it->second : juce::var (new juce::DynamicObject());
+                        if (auto* mo = item.getDynamicObject())
+                        {
+                            mo->setProperty ("id", mic.id);
+                            mo->setProperty ("name", mic.name);
+                            mo->setProperty ("short", mic.shortName);
+                            mo->setProperty ("colour", "#" + mic.colour.toDisplayString (false).toUpperCase());
+                            mo->setProperty ("kind", toString (mic.kind));
+                            mo->setProperty ("defaultWeight", static_cast<double> (mic.defaultWeight));
+                        }
+                        reordered.add (item);
+                    }
+                    for (const auto& ex : excludedMics)
+                        reordered.add (ex);
+                    rootObj->setProperty ("mics", reordered);
+                }
+                rootObj->setProperty ("referenceMic", refMic);
+                manifest::writeJsonFile (profileFile, parsed);
+            }
+        }
+    }
+
     return addOrUpdate (entry->root);
 }
 

@@ -3,10 +3,12 @@
 #include "engine/KitSnapshot.h"
 #include "engine/PhaseAnalysis.h"
 #include "library/LibraryModel.h"
+#include "state/MemoryManager.h"
 
 #include <juce_data_structures/juce_data_structures.h>
 #include <juce_events/juce_events.h>
 
+#include <condition_variable>
 #include <mutex>
 #include <optional>
 
@@ -20,6 +22,7 @@ enum class PadState
     empty,
     loading,
     ready,
+    partial, // partially loaded after allocation failure or corrupt hit (MEM-07, MEM-14)
     missing, // library or sound not found (LIB-12)
     error
 };
@@ -29,6 +32,35 @@ struct PadStatus
     PadState state = PadState::empty;
     juce::String soundName;
     juce::String message;
+    bool filesChanged = false; // MEM-14: source file size/mtime differs from manifest
+    int failedHits = 0;        // MEM-07: hits skipped after bad_alloc or corrupt read
+    float loadProgress = 0.0f; // 0..1 while loading (MEM-16, ST-08)
+};
+
+// Non-modal over-budget prompt payload when editor is open (SPEC MEM-05).
+struct OverBudgetRequest
+{
+    size_t projectedBytes = 0;
+    size_t budgetBytes = 0;
+    size_t hardLimitBytes = 0;
+    engine::StorageFormat currentFormat = engine::StorageFormat::float32;
+    std::function<void()> loadAnyway;
+    std::function<void (engine::StorageFormat)> switchFormat;
+    std::function<void()> purgeUnusedMics;
+    std::function<void (int)> limitRoundRobins;
+    std::function<void()> cancel;
+};
+
+// Per-pad and per-mic memory breakdown for Settings and Status Bar (SPEC MEM-04, MEM-10).
+struct MemoryBreakdown
+{
+    size_t processUsedBytes = 0;
+    size_t kitUsedBytes = 0;
+    size_t budgetBytes = 0;
+    size_t physicalBytes = 0;
+    bool pagingWarning = false;
+    std::array<size_t, engine::numPads> padBytes {};
+    std::array<size_t, 8> micSlotBytes {};
 };
 
 struct LibraryInfo
@@ -82,6 +114,8 @@ public:
     juce::Result openLibrary (const juce::File& root, LibraryInfo& info);
     // Cached library (opened on first use); false if the folder is not a library.
     bool getLibrary (const juce::File& root, LibraryInfo& info);
+    // Library version from the in-memory cache (no file I/O; ST-01/ST-02).
+    juce::String getLibraryVersion (const juce::File& root) const;
     // Loads a sound that is not on a pad (Browser preview). Any non-audio thread; nullptr on failure.
     engine::SoundData::Ptr loadSound (const juce::File& root, const juce::String& soundId);
 
@@ -106,8 +140,14 @@ public:
         bool assigned = false;
         bool used = false;
         bool stereo = false;
+        bool purged = false; // MXR-06 / MEM-11: manually unloaded from RAM
     };
     std::array<MicSlotInfo, 8> getMicSlots() const;
+
+    // Manual mic purge (SPEC MXR-06, MEM-11): unloads that mic's audio from RAM on all pads; never automatic.
+    void setMicSlotPurged (int slot, bool purged);
+    bool isMicSlotPurged (int slot) const;
+    void purgeMicSlots (const std::vector<int>& slots);
 
     // The loaded sound's mics: id and kit mic slot (-1 = none), in sound mic order. Empty while not loaded.
     struct PadMic
@@ -152,6 +192,32 @@ public:
     engine::MicCovariance getCovariance (int pad, int layer) const;
     // Sample memory of the loaded sounds (each sound counted once).
     size_t getLoadedBytes() const;
+    MemoryBreakdown getMemoryBreakdown() const;
+
+    // Memory settings & budget (SPEC MEM-02..08, MEM-12, MEM-16).
+    void setStorageFormat (engine::StorageFormat format);
+    engine::StorageFormat getStorageFormat() const noexcept { return storageFormat.load(); }
+    void setMemoryBudgetBytes (size_t bytes); // 0 = automatic 50 % physical RAM (min 1 GB)
+    size_t getEffectiveBudgetBytes() const noexcept;
+    void setOverBudgetPolicy (engine::OverBudgetPolicy policy) noexcept { overBudgetPolicy.store (policy); }
+    void setMaxRoundRobinsOverride (int maxRr); // 0 = all RRs
+    int getMaxRoundRobinsOverride() const noexcept { return maxRrOverride.load(); }
+
+    // Pre-load estimates computed from manifests without reading audio (MEM-03, MEM-08, T-MEM-2, T-MEM-5).
+    size_t estimateSoundLoadBytes (const juce::File& root, const juce::String& soundId, engine::StorageFormat fmt,
+                                   int maxRr = 0);
+    size_t estimateKitSwitchPeakBytes (const juce::ValueTree& targetKit, engine::StorageFormat fmt, int maxRr = 0);
+
+    // Editor callbacks for MEM-05 over-budget dialog and MEM-06 banner when loaded headless.
+    std::function<void (OverBudgetRequest)> onOverBudget;
+    std::function<std::vector<int>()> findUnusedMicSlots; // slots at 0 % on every pad (MEM-05)
+    std::function<void (engine::StorageFormat)> onCompactFormatChosen;
+    juce::String getMemoryBanner() const;
+    void clearMemoryBanner();
+
+    // Load priority (MEM-16): pads triggered most recently load first, then by pad index.
+    void notePadTriggered (int pad) noexcept;
+    std::vector<int> computeLoadOrder (const std::vector<int>& pads) const;
 
     // Copy / paste a whole pad (sound and settings); the target keeps its index.
     juce::ValueTree copyPad (int pad) const;
@@ -168,7 +234,11 @@ public:
     double getLongestSoundSeconds() const noexcept { return longestSeconds.load(); }
 
     // Message thread timer does this at 4 Hz; tests call it directly.
-    void collectGarbage() { store.collectGarbage(); }
+    void collectGarbage()
+    {
+        store.collectGarbage();
+        memoryManager->pruneUnused();
+    }
 
 private:
     void timerCallback() override { collectGarbage(); }
@@ -186,7 +256,13 @@ private:
                                           const juce::String& fingerprint);
     const std::map<juce::String, juce::String>& fingerprintIndex (const juce::File& root);
     void remapMicSlots (const juce::String& fromLibrary, const juce::String& toLibrary);
-    void startLoading (int pad);
+    void applyStateNow (const juce::ValueTree& newKit, bool isNewKit, engine::StorageFormat loadFormat, int loadMaxRr);
+    juce::Result assignSoundNow (int pad, const juce::File& libraryRoot, const juce::String& soundId,
+                                 engine::StorageFormat loadFormat, int loadMaxRr);
+    juce::StringArray purgedMicsForLibraryLocked (const juce::String& libraryId) const;
+    void reloadAllAssignedPadsLocked();
+    void startLoading (int pad, engine::StorageFormat loadFormat, int loadMaxRr);
+    void startLoading (int pad) { startLoading (pad, storageFormat.load(), maxRrOverride.load()); }
     void publishSnapshot();
     juce::Result assignMicSlots (const library::LibraryDefinition& library, const juce::StringArray& mics);
     juce::ValueTree micNode (int pad, const juce::String& micId, bool create);
@@ -196,20 +272,29 @@ private:
     void beginJob();
     void endJob();
     int slotFor (const juce::String& key) const;
+    int slotForMic (const juce::String& libraryId, const juce::String& micId, int channels = 0) const;
     const LibraryInfo* cachedLibrary (const juce::File& root);
 
     engine::SnapshotStore& store;
+    juce::SharedResourcePointer<MemoryManager> memoryManager;
     mutable std::recursive_mutex lock;
     juce::ValueTree kit;
     std::array<engine::SoundData::Ptr, engine::numPads> loaded;
     std::array<PadStatus, engine::numPads> status;
     std::array<std::uint64_t, engine::numPads> loadTicket {};
+    std::array<std::atomic<std::uint64_t>, engine::numPads> lastTriggerSeq {};
+    std::atomic<std::uint64_t> triggerCounter { 0 };
     std::map<juce::String, LibraryInfo> libraries;
     std::map<juce::String, std::map<juce::String, juce::String>> fingerprints; // library root -> fingerprint -> sound
     juce::StringArray knownFolders;
     juce::String resolveMessage;
+    juce::String memoryBanner;
     std::map<juce::String, int> resolvedCounts; // library name -> pads matched by name or fingerprint
     std::uint32_t loadGeneration = 0;
+    std::atomic<engine::StorageFormat> storageFormat { engine::StorageFormat::float32 };
+    std::atomic<size_t> memoryBudgetBytes { 0 };
+    std::atomic<engine::OverBudgetPolicy> overBudgetPolicy { engine::OverBudgetPolicy::reduceRrThenInt16 };
+    std::atomic<int> maxRrOverride { 0 };
 
     // MIX-07: covariance measured for the pad's current timing, computed in the background.
     struct CovarianceCache
@@ -224,7 +309,8 @@ private:
     std::atomic<std::uint32_t> changeCount { 0 };
     std::atomic<bool> resetRoundRobinSetting { true };
     std::atomic<double> longestSeconds { 0.0 };
-    juce::WaitableEvent idle { true };
+    mutable std::mutex idleLock;
+    std::condition_variable idleCv;
     juce::ThreadPool loader { juce::ThreadPoolOptions {}
                                   .withThreadName ("DrumBlend loader")
                                   .withNumberOfThreads (2)
@@ -242,6 +328,7 @@ const juce::Identifier key { "key" };
 const juce::Identifier name { "name" };
 const juce::Identifier shortName { "short" };
 const juce::Identifier channels { "channels" };
+const juce::Identifier purged { "purged" }; // MXR-06 / MEM-11 manual mic purge, bool
 const juce::Identifier seed { "seed" };
 const juce::Identifier resetRoundRobinOnPlay { "resetRoundRobinOnPlay" };
 const juce::Identifier libraryRoot { "libraryRoot" };

@@ -1,6 +1,7 @@
 #include "gui/BrowserView.h"
 
 #include "PluginProcessor.h"
+#include "gui/Dialogs.h"
 #include "gui/PadGrid.h"
 #include "gui/Theme.h"
 
@@ -36,8 +37,19 @@ BrowserView::BrowserView (EditorContext& c)
     {
         if (! juce::isPositiveAndBelow (libraryIndex, folders.size()))
             return;
-        if (const auto entry = context.registry.findByRoot (juce::File (folders[libraryIndex])))
-            context.registry.remove (entry->libraryId); // from the list only; nothing is deleted
+        const auto entry = context.registry.findByRoot (juce::File (folders[libraryIndex]));
+        if (! entry.has_value())
+            return;
+        // LIB-21: confirm before removing, naming any pads in this kit that use the library.
+        juce::StringArray pads;
+        for (int p = 0; p < 16; ++p)
+            if (context.kit.getPadProperty (p, state::kitIds::libraryId).toString() == entry->libraryId)
+                pads.add (context.padName (p));
+        auto message = juce::String (strings::libRemovePrompt);
+        if (! pads.isEmpty())
+            message << "\n\n" << strings::libUsedBy << pads.joinIntoString (", ");
+        dialogs::confirm (this, strings::libRemoveTitle, message, strings::remove,
+                          [this, id = entry->libraryId] { context.registry.remove (id); });
     };
     addAndMakeVisible (addLibraryButton);
     addAndMakeVisible (removeLibraryButton);
@@ -68,6 +80,7 @@ BrowserView::BrowserView (EditorContext& c)
     categoryList.setModel (&categoryModel);
     categoryList.setRowHeight (22);
     categoryList.setTitle (strings::categories);
+    categoryList.setTooltip (strings::tipCategories);
     addAndMakeVisible (categoryList);
     addAndMakeVisible (tagHolder);
 

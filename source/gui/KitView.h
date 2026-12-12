@@ -50,11 +50,12 @@ private:
     std::vector<std::unique_ptr<juce::Label>> captions;           // one per choice
     void placeChoice (ChoiceBox* box, juce::Rectangle<int> area); // caption above the box
     ValueControl *tuneKnob = nullptr, *fineKnob = nullptr, *startKnob = nullptr, *attackKnob = nullptr,
-                 *holdKnob = nullptr, *decayKnob = nullptr, *dynKnob = nullptr, *rangeKnob = nullptr,
-                 *polyKnob = nullptr;
+                 *holdKnob = nullptr, *decayKnob = nullptr, *releaseKnob = nullptr, *chokeTimeKnob = nullptr,
+                 *dynKnob = nullptr, *rangeKnob = nullptr, *polyKnob = nullptr;
     ChoiceBox *lockBox = nullptr, *rrBox = nullptr, *xfadeBox = nullptr, *triggerBox = nullptr, *chokeBox = nullptr,
               *outputBox = nullptr, *alignBox = nullptr;
     juce::ToggleButton tightButton { strings::tight };
+    juce::ToggleButton selfChokeButton { strings::selfChoke };
     juce::Label outputWarning;
 
     // First-run empty state (GUI-57).

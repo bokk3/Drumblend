@@ -113,6 +113,95 @@ juce::var toVar (const ImportProfile& profile)
         custom.add (juce::Array<juce::var> { low, high });
     lo.setProperty ("customRanges", custom);
     lo.setProperty ("maxRoundRobins", profile.layerSetup.maxRoundRobins);
+    if (! profile.layerSetup.soundOverrides.empty())
+    {
+        auto overridesObj = makeObject();
+        for (const auto& [soundId, ov] : profile.layerSetup.soundOverrides)
+        {
+            if (ov.isEmpty())
+                continue;
+            auto so = makeObject();
+            auto& o2 = *so.getDynamicObject();
+            if (ov.source.has_value())
+                o2.setProperty ("source", toString (*ov.source));
+            if (ov.clusterCount >= 0)
+                o2.setProperty ("clusterCount", ov.clusterCount);
+            if (! ov.loudnessBoundaries.empty())
+            {
+                juce::Array<juce::var> b;
+                for (const auto v : ov.loudnessBoundaries)
+                    b.add (static_cast<double> (v));
+                o2.setProperty ("loudnessBoundaries", b);
+            }
+            if (ov.rangeStrategy.has_value())
+                o2.setProperty ("rangeStrategy", toString (*ov.rangeStrategy));
+            if (! ov.customRanges.empty())
+            {
+                juce::Array<juce::var> r;
+                for (const auto& [low, high] : ov.customRanges)
+                    r.add (juce::Array<juce::var> { low, high });
+                o2.setProperty ("customRanges", r);
+            }
+            if (! ov.layerNames.empty())
+            {
+                juce::Array<juce::var> ln;
+                for (const auto& n : ov.layerNames)
+                    ln.add (n);
+                o2.setProperty ("layerNames", ln);
+            }
+            if (! ov.hitLayerOverride.empty())
+            {
+                auto hl = makeObject();
+                for (const auto& [hitKey, layerIdx] : ov.hitLayerOverride)
+                    hl.getDynamicObject()->setProperty (hitKey, layerIdx);
+                o2.setProperty ("hitLayerOverride", hl);
+            }
+            if (! ov.excludedHits.empty())
+            {
+                juce::Array<juce::var> ex;
+                for (const auto& hitKey : ov.excludedHits)
+                    ex.add (hitKey);
+                o2.setProperty ("excludedHits", ex);
+            }
+            if (ov.orderByLoudness)
+                o2.setProperty ("orderByLoudness", true);
+            overridesObj.getDynamicObject()->setProperty (soundId, so);
+        }
+        if (! overridesObj.getDynamicObject()->getProperties().isEmpty())
+            lo.setProperty ("soundOverrides", overridesObj);
+    }
+    if (! profile.layerSetup.templates.empty())
+    {
+        juce::Array<juce::var> tmpls;
+        for (const auto& tmpl : profile.layerSetup.templates)
+        {
+            auto to2 = makeObject();
+            auto& to3 = *to2.getDynamicObject();
+            to3.setProperty ("name", tmpl.name);
+            if (tmpl.category.isNotEmpty())
+                to3.setProperty ("category", tmpl.category);
+            to3.setProperty ("source", toString (tmpl.source));
+            to3.setProperty ("clusterCount", tmpl.clusterCount);
+            to3.setProperty ("rangeStrategy", toString (tmpl.rangeStrategy));
+            to3.setProperty ("maxRoundRobins", tmpl.maxRoundRobins);
+            if (! tmpl.layerNames.empty())
+            {
+                juce::Array<juce::var> ln;
+                for (const auto& n : tmpl.layerNames)
+                    ln.add (n);
+                to3.setProperty ("layerNames", ln);
+            }
+            if (! tmpl.dynamicNames.empty())
+            {
+                auto dn = makeObject();
+                for (const auto& [word, rank] : tmpl.dynamicNames)
+                    dn.getDynamicObject()->setProperty (word, rank);
+                to3.setProperty ("dynamicNames", dn);
+            }
+            tmpls.add (to2);
+        }
+        lo.setProperty ("templates", tmpls);
+    }
     o.setProperty ("layers", layers);
 
     const auto& t = profile.thresholds;
@@ -199,6 +288,59 @@ juce::Result fromVar (const juce::var& data, ImportProfile& profile)
                                                               static_cast<int> ((*pair)[1]));
     profile.layerSetup.maxRoundRobins =
         juce::jlimit (1, library::maxRoundRobins, static_cast<int> (number (layers, "maxRoundRobins", 16)));
+    if (const auto* overridesObj = layers.getProperty ("soundOverrides", juce::var()).getDynamicObject())
+        for (const auto& property : overridesObj->getProperties())
+        {
+            const auto& v = property.value;
+            SoundLayerOverride ov;
+            if (const auto s = text (v, "source"); s.isNotEmpty())
+                ov.source = layerSourceFromString (s);
+            if (v.hasProperty ("clusterCount"))
+                ov.clusterCount =
+                    juce::jlimit (0, library::maxLayers, static_cast<int> (number (v, "clusterCount", 0)));
+            if (const auto* b = v.getProperty ("loudnessBoundaries", juce::var()).getArray())
+                for (const auto& x : *b)
+                    ov.loudnessBoundaries.push_back (static_cast<float> (static_cast<double> (x)));
+            if (const auto rs = text (v, "rangeStrategy"); rs.isNotEmpty())
+                ov.rangeStrategy = rangeStrategyFromString (rs);
+            if (const auto* r = v.getProperty ("customRanges", juce::var()).getArray())
+                for (const auto& range : *r)
+                    if (const auto* pair = range.getArray(); pair != nullptr && pair->size() == 2)
+                        ov.customRanges.emplace_back (static_cast<int> ((*pair)[0]), static_cast<int> ((*pair)[1]));
+            if (const auto* ln = v.getProperty ("layerNames", juce::var()).getArray())
+                for (const auto& n : *ln)
+                    ov.layerNames.push_back (n.toString());
+            if (const auto* hl = v.getProperty ("hitLayerOverride", juce::var()).getDynamicObject())
+                for (const auto& hp : hl->getProperties())
+                    ov.hitLayerOverride[hp.name.toString()] = static_cast<int> (hp.value);
+            if (const auto* ex = v.getProperty ("excludedHits", juce::var()).getArray())
+                for (const auto& k : *ex)
+                    ov.excludedHits.push_back (k.toString());
+            ov.orderByLoudness = flag (v, "orderByLoudness", false);
+            if (! ov.isEmpty())
+                profile.layerSetup.soundOverrides[property.name.toString()] = std::move (ov);
+        }
+    if (const auto* tmpls = layers.getProperty ("templates", juce::var()).getArray())
+        for (const auto& item : *tmpls)
+        {
+            LayerTemplate tmpl;
+            tmpl.name = text (item, "name");
+            tmpl.category = text (item, "category");
+            tmpl.source = layerSourceFromString (text (item, "source", "token"));
+            tmpl.clusterCount =
+                juce::jlimit (0, library::maxLayers, static_cast<int> (number (item, "clusterCount", 0)));
+            tmpl.rangeStrategy = rangeStrategyFromString (text (item, "rangeStrategy", "loudness"));
+            tmpl.maxRoundRobins =
+                juce::jlimit (1, library::maxRoundRobins, static_cast<int> (number (item, "maxRoundRobins", 16)));
+            if (const auto* ln = item.getProperty ("layerNames", juce::var()).getArray())
+                for (const auto& n : *ln)
+                    tmpl.layerNames.push_back (n.toString());
+            if (const auto* dn = item.getProperty ("dynamicNames", juce::var()).getDynamicObject())
+                for (const auto& dp : dn->getProperties())
+                    tmpl.dynamicNames.emplace_back (dp.name.toString(), static_cast<int> (dp.value));
+            if (tmpl.name.isNotEmpty())
+                profile.layerSetup.templates.push_back (std::move (tmpl));
+        }
 
     const auto t = data.getProperty ("thresholds", juce::var());
     auto& th = profile.thresholds;

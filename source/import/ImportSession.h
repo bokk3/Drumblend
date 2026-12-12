@@ -44,8 +44,15 @@ public:
     std::vector<MicCandidate> micCandidates() const;
     void suggestMics(); // a fresh setup from the tokens (MIC-01..04)
 
-    // 4. Layers: the plan as the current settings make it (no audio read).
+    // 4. Layers: the plan as the current settings make it, plus pre-analysis per-hit loudness for scatter/edits
+    // (GUI-53).
     juce::Result plan (ImportPlan& result) const;
+    juce::Result measureLoudness (ProgressCallback progress, std::atomic<bool>* cancel);
+    bool hasMeasuredLoudness() const noexcept { return loudnessMeasured; }
+    const std::map<juce::String, float>& getHitLoudness() const noexcept { return hitLoudnessByKey; }
+    juce::Result planWithLoudness (ImportPlan& result, std::vector<float>& loudnessOut) const;
+    void applyLayerTemplate (const LayerTemplate& tmpl, const juce::String& categoryFilter); // LAY-07
+    void invalidateAnalysis() noexcept { hasLast = false; }
 
     // 5-6. Validate + analyse (dry run); 8. Write. Run on a worker thread.
     ImportResult analyse (ProgressCallback progress, std::atomic<bool>* cancel);
@@ -81,6 +88,8 @@ private:
     std::vector<SourceFile> files, unsupported;
     std::vector<PatternProposal> proposals;
     TokenPattern compiled;
+    std::map<juce::String, float> hitLoudnessByKey; // hit key -> K-weighted LUFS (LAY-01, GUI-53)
+    bool loudnessMeasured = false;
     ImportResult last;
     bool hasLast = false;
 };

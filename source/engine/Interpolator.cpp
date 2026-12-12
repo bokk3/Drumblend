@@ -55,9 +55,214 @@ inline float dot (const float* kernel, const float* samples, int taps) noexcept
     return (s0 + s1) + (s2 + s3);
 }
 
-inline float sampleAt (const float* data, juce::int64 index, juce::int64 length) noexcept
+// Format-specific channel readers for one templated sample-fetch across all MEM-02 storage formats.
+struct Float32Channel
 {
-    return (index >= -samplePadding && index < length + samplePadding) ? data[index] : 0.0f;
+    const float* zero = nullptr; // points to sample 0 (valid: [-samplePadding, length + samplePadding))
+
+    explicit Float32Channel (const MicAudio& mic, int ch) noexcept
+        : zero (mic.channelFloat (ch))
+    {
+    }
+    inline float at (juce::int64 index) const noexcept { return zero[index]; }
+    inline float dotProduct (const float* kernel, juce::int64 first, int taps) const noexcept
+    {
+        return dot (kernel, zero + first, taps);
+    }
+};
+
+struct Int24Channel
+{
+    const std::uint8_t* base = nullptr; // points to sample -samplePadding
+
+    explicit Int24Channel (const MicAudio& mic, int ch) noexcept
+        : base (mic.channelBytes (ch))
+    {
+    }
+    inline float at (juce::int64 index) const noexcept
+    {
+        const auto* p = base + static_cast<size_t> (index + samplePadding) * 3;
+        const std::int32_t raw = static_cast<std::int32_t> (
+            static_cast<std::uint32_t> (p[0]) | (static_cast<std::uint32_t> (p[1]) << 8) |
+            (static_cast<std::uint32_t> (p[2]) << 16) | ((p[2] & 0x80u) != 0 ? 0xff000000u : 0u));
+        return static_cast<float> (raw) * (1.0f / 8388608.0f);
+    }
+    inline float dotProduct (const float* kernel, juce::int64 first, int taps) const noexcept
+    {
+        float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+        for (int k = 0; k < taps; k += 4)
+        {
+            s0 += kernel[k] * at (first + k);
+            s1 += kernel[k + 1] * at (first + k + 1);
+            s2 += kernel[k + 2] * at (first + k + 2);
+            s3 += kernel[k + 3] * at (first + k + 3);
+        }
+        return (s0 + s1) + (s2 + s3);
+    }
+};
+
+struct Int16Channel
+{
+    const std::int16_t* zero = nullptr; // points to sample 0
+
+    explicit Int16Channel (const MicAudio& mic, int ch) noexcept
+        : zero (reinterpret_cast<const std::int16_t*> (mic.channelBytes (ch)) + samplePadding)
+    {
+    }
+    inline float at (juce::int64 index) const noexcept { return static_cast<float> (zero[index]) * (1.0f / 32768.0f); }
+    inline float dotProduct (const float* kernel, juce::int64 first, int taps) const noexcept
+    {
+        float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+        for (int k = 0; k < taps; k += 4)
+        {
+            s0 += kernel[k] * static_cast<float> (zero[first + k]);
+            s1 += kernel[k + 1] * static_cast<float> (zero[first + k + 1]);
+            s2 += kernel[k + 2] * static_cast<float> (zero[first + k + 2]);
+            s3 += kernel[k + 3] * static_cast<float> (zero[first + k + 3]);
+        }
+        return ((s0 + s1) + (s2 + s3)) * (1.0f / 32768.0f);
+    }
+};
+
+template <typename Channel>
+inline float safeAt (const Channel& ch, juce::int64 index, juce::int64 length) noexcept
+{
+    return (index >= -samplePadding && index < length + samplePadding) ? ch.at (index) : 0.0f;
+}
+
+template <typename Channel>
+void renderMicWithReader (const MicAudio& mic, double origin, juce::int64 firstIndex, double increment, int numSamples,
+                          const float* gain, float* outL, float* outR, InterpolationQuality quality,
+                          bool direct) noexcept
+{
+    const auto length = mic.length;
+    const auto stereo = mic.numChannels() > 1;
+    const Channel left (mic, 0);
+    const Channel right (mic, stereo ? 1 : 0);
+
+    if (direct)
+    {
+        // Integer positions at unity speed: a plain, bit-exact copy (T-NULL-1).
+        const auto start = static_cast<juce::int64> (origin) + firstIndex;
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const auto index = start + i;
+            const auto l = safeAt (left, index, length);
+            const auto r = stereo ? safeAt (right, index, length) : l;
+            outL[i] += l * gain[i];
+            if (stereo)
+                outR[i] += r * gain[i];
+        }
+        return;
+    }
+
+    if (quality == InterpolationQuality::eco)
+    {
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const auto pos = origin + static_cast<double> (firstIndex + i) * increment;
+            const auto i0 = static_cast<juce::int64> (std::floor (pos));
+            const auto t = static_cast<float> (pos - static_cast<double> (i0));
+            const auto l = hermite (safeAt (left, i0 - 1, length), safeAt (left, i0, length),
+                                    safeAt (left, i0 + 1, length), safeAt (left, i0 + 2, length), t);
+            const auto r = stereo ? hermite (safeAt (right, i0 - 1, length), safeAt (right, i0, length),
+                                             safeAt (right, i0 + 1, length), safeAt (right, i0 + 2, length), t)
+                                  : l;
+            outL[i] += l * gain[i];
+            if (stereo)
+                outR[i] += r * gain[i];
+        }
+        return;
+    }
+
+    const auto& table = SincTable::forTaps (tapsFor (quality));
+    const auto taps = table.getTaps();
+    const auto half = taps / 2;
+    const auto cutoff = SincTable::cutoffIndexFor (increment);
+    std::array<float, 64> kernel {};
+
+    auto kernelFor = [&] (double fraction)
+    {
+        const auto phasePosition = fraction * SincTable::numPhases;
+        const auto phase = std::min (static_cast<int> (phasePosition), SincTable::numPhases - 1);
+        const auto mix = static_cast<float> (phasePosition - phase);
+        const float* a = table.row (cutoff, phase);
+        const float* b = table.row (cutoff, phase + 1);
+        for (int k = 0; k < taps; ++k)
+            kernel[static_cast<size_t> (k)] = a[k] + mix * (b[k] - a[k]);
+    };
+
+    auto addSample = [&] (int i, juce::int64 first)
+    {
+        if (first + taps <= -samplePadding || first >= length + samplePadding)
+            return; // entirely outside the sample: silence
+
+        if (first >= -samplePadding && first + taps <= length + samplePadding)
+        {
+            const auto l = left.dotProduct (kernel.data(), first, taps);
+            const auto r = stereo ? right.dotProduct (kernel.data(), first, taps) : l;
+            outL[i] += l * gain[i];
+            if (stereo)
+                outR[i] += r * gain[i];
+            return;
+        }
+
+        float l = 0.0f, r = 0.0f;
+        for (int k = 0; k < taps; ++k)
+        {
+            l += kernel[static_cast<size_t> (k)] * safeAt (left, first + k, length);
+            if (stereo)
+                r += kernel[static_cast<size_t> (k)] * safeAt (right, first + k, length);
+        }
+        outL[i] += l * gain[i];
+        if (stereo)
+            outR[i] += r * gain[i];
+    };
+
+    if (juce::exactlyEqual (increment, 1.0))
+    {
+        const auto whole = std::floor (origin);
+        kernelFor (origin - whole);
+        const auto first = static_cast<juce::int64> (whole) + firstIndex - half + 1;
+        for (int i = 0; i < numSamples; ++i)
+            addSample (i, first + i);
+        return;
+    }
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        const auto pos = origin + static_cast<double> (firstIndex + i) * increment;
+        const auto i0 = static_cast<juce::int64> (std::floor (pos));
+        const auto first = i0 - half + 1;
+        if (first + taps <= -samplePadding || first >= length + samplePadding)
+            continue;
+
+        const auto fraction = pos - static_cast<double> (i0);
+        if (first >= -samplePadding && first + taps <= length + samplePadding)
+        {
+            const auto phasePosition = fraction * SincTable::numPhases;
+            const auto phase = std::min (static_cast<int> (phasePosition), SincTable::numPhases - 1);
+            const auto mix = static_cast<float> (phasePosition - phase);
+            const float* a = table.row (cutoff, phase);
+            const float* b = table.row (cutoff, phase + 1);
+
+            const auto la = left.dotProduct (a, first, taps);
+            const auto l = la + mix * (left.dotProduct (b, first, taps) - la);
+            auto r = l;
+            if (stereo)
+            {
+                const auto ra = right.dotProduct (a, first, taps);
+                r = ra + mix * (right.dotProduct (b, first, taps) - ra);
+            }
+            outL[i] += l * gain[i];
+            if (stereo)
+                outR[i] += r * gain[i];
+            continue;
+        }
+
+        kernelFor (fraction);
+        addSample (i, first);
+    }
 }
 } // namespace
 
@@ -66,12 +271,14 @@ SincTable::SincTable (int numTaps)
 {
     coefficients.resize (static_cast<size_t> (numCutoffs) * (numPhases + 1) * static_cast<size_t> (taps));
     const auto half = taps / 2;
-    constexpr double beta = 8.0;
+    constexpr double beta = 9.0; // SPEC ENG-09 (beta ~ 9)
     const auto norm = besselI0 (beta);
 
     for (int c = 0; c < numCutoffs; ++c)
     {
-        const auto cutoff = 0.95 * std::pow (2.0, -c / 4.0);
+        // Unity/down-pitch keeps 0.95 * Nyquist; pitched-up/downsampling tables pull cutoff to 0.88 so 32-tap High
+        // quality stays below -90 dBFS aliasing at +12 st (T-SR-1).
+        const auto cutoff = (c == 0 ? 0.95 : 0.88) * std::pow (2.0, -c / 4.0);
         for (int p = 0; p <= numPhases; ++p)
         {
             const auto frac = static_cast<double> (p) / numPhases;
@@ -81,7 +288,7 @@ SincTable::SincTable (int numTaps)
             for (int k = 0; k < taps; ++k)
             {
                 const auto x = static_cast<double> (k - half + 1) - frac; // tap position relative to the read point
-                const auto ratio = x / (half + 1.0);
+                const auto ratio = x / static_cast<double> (half);
                 const auto window =
                     std::abs (ratio) < 1.0 ? besselI0 (beta * std::sqrt (1.0 - ratio * ratio)) / norm : 0.0;
                 const auto arg = std::numbers::pi * cutoff * x;
@@ -132,140 +339,23 @@ int tapsFor (InterpolationQuality quality) noexcept
 void renderMic (const MicAudio& mic, double origin, juce::int64 firstIndex, double increment, int numSamples,
                 const float* gain, float* outL, float* outR, InterpolationQuality quality, bool direct) noexcept
 {
-    if (! mic.present || numSamples <= 0)
+    if (! mic.present || mic.numChannels() <= 0 || numSamples <= 0)
         return;
 
-    const auto length = mic.length;
-    const auto stereo = mic.numChannels() > 1;
-    const float* left = mic.channel (0);
-    const float* right = mic.channel (1);
-
-    if (direct)
+    switch (mic.format)
     {
-        // Integer positions at unity speed: a plain, bit-exact copy (T-NULL-1).
-        const auto start = static_cast<juce::int64> (origin) + firstIndex;
-        for (int i = 0; i < numSamples; ++i)
-        {
-            const auto index = start + i;
-            const auto l = sampleAt (left, index, length);
-            const auto r = stereo ? sampleAt (right, index, length) : l;
-            outL[i] += l * gain[i];
-            if (stereo)
-                outR[i] += r * gain[i];
-        }
-        return;
-    }
-
-    if (quality == InterpolationQuality::eco)
-    {
-        for (int i = 0; i < numSamples; ++i)
-        {
-            const auto pos = origin + static_cast<double> (firstIndex + i) * increment;
-            const auto i0 = static_cast<juce::int64> (std::floor (pos));
-            const auto t = static_cast<float> (pos - static_cast<double> (i0));
-            const auto l = hermite (sampleAt (left, i0 - 1, length), sampleAt (left, i0, length),
-                                    sampleAt (left, i0 + 1, length), sampleAt (left, i0 + 2, length), t);
-            const auto r = stereo ? hermite (sampleAt (right, i0 - 1, length), sampleAt (right, i0, length),
-                                             sampleAt (right, i0 + 1, length), sampleAt (right, i0 + 2, length), t)
-                                  : l;
-            outL[i] += l * gain[i];
-            if (stereo)
-                outR[i] += r * gain[i];
-        }
-        return;
-    }
-
-    const auto& table = SincTable::forTaps (tapsFor (quality));
-    const auto taps = table.getTaps();
-    const auto half = taps / 2;
-    const auto cutoff = SincTable::cutoffIndexFor (increment);
-    std::array<float, 64> kernel {};
-
-    auto kernelFor = [&] (double fraction)
-    {
-        const auto phasePosition = fraction * SincTable::numPhases;
-        const auto phase = std::min (static_cast<int> (phasePosition), SincTable::numPhases - 1);
-        const auto mix = static_cast<float> (phasePosition - phase);
-        const float* a = table.row (cutoff, phase);
-        const float* b = table.row (cutoff, phase + 1);
-        for (int k = 0; k < taps; ++k)
-            kernel[static_cast<size_t> (k)] = a[k] + mix * (b[k] - a[k]);
-    };
-
-    auto addSample = [&] (int i, juce::int64 first)
-    {
-        if (first + taps <= -samplePadding || first >= length + samplePadding)
-            return; // entirely outside the sample: silence
-
-        if (first >= -samplePadding && first + taps <= length + samplePadding)
-        {
-            const auto l = dot (kernel.data(), left + first, taps);
-            const auto r = stereo ? dot (kernel.data(), right + first, taps) : l;
-            outL[i] += l * gain[i];
-            if (stereo)
-                outR[i] += r * gain[i];
+        case StorageFormat::float32:
+            renderMicWithReader<Float32Channel> (mic, origin, firstIndex, increment, numSamples, gain, outL, outR,
+                                                 quality, direct);
             return;
-        }
-
-        float l = 0.0f, r = 0.0f;
-        for (int k = 0; k < taps; ++k)
-        {
-            l += kernel[static_cast<size_t> (k)] * sampleAt (left, first + k, length);
-            if (stereo)
-                r += kernel[static_cast<size_t> (k)] * sampleAt (right, first + k, length);
-        }
-        outL[i] += l * gain[i];
-        if (stereo)
-            outR[i] += r * gain[i];
-    };
-
-    if (juce::exactlyEqual (increment, 1.0))
-    {
-        // Unity speed with a fractional offset (e.g. mic alignment): the phase is the same for every sample, so the
-        // kernel is computed once and each sample is a plain FIR.
-        const auto whole = std::floor (origin);
-        kernelFor (origin - whole);
-        const auto first = static_cast<juce::int64> (whole) + firstIndex - half + 1;
-        for (int i = 0; i < numSamples; ++i)
-            addSample (i, first + i);
-        return;
-    }
-
-    // Any other speed: the phase changes every sample. Two dot products on the neighbouring phase rows, blended,
-    // equal interpolating the kernel first but need no stores.
-    for (int i = 0; i < numSamples; ++i)
-    {
-        const auto pos = origin + static_cast<double> (firstIndex + i) * increment;
-        const auto i0 = static_cast<juce::int64> (std::floor (pos));
-        const auto first = i0 - half + 1;
-        if (first + taps <= -samplePadding || first >= length + samplePadding)
-            continue;
-
-        const auto fraction = pos - static_cast<double> (i0);
-        if (first >= -samplePadding && first + taps <= length + samplePadding)
-        {
-            const auto phasePosition = fraction * SincTable::numPhases;
-            const auto phase = std::min (static_cast<int> (phasePosition), SincTable::numPhases - 1);
-            const auto mix = static_cast<float> (phasePosition - phase);
-            const float* a = table.row (cutoff, phase);
-            const float* b = table.row (cutoff, phase + 1);
-
-            const auto la = dot (a, left + first, taps);
-            const auto l = la + mix * (dot (b, left + first, taps) - la);
-            auto r = l;
-            if (stereo)
-            {
-                const auto ra = dot (a, right + first, taps);
-                r = ra + mix * (dot (b, right + first, taps) - ra);
-            }
-            outL[i] += l * gain[i];
-            if (stereo)
-                outR[i] += r * gain[i];
-            continue;
-        }
-
-        kernelFor (fraction);
-        addSample (i, first);
+        case StorageFormat::int24:
+            renderMicWithReader<Int24Channel> (mic, origin, firstIndex, increment, numSamples, gain, outL, outR,
+                                               quality, direct);
+            return;
+        case StorageFormat::int16:
+            renderMicWithReader<Int16Channel> (mic, origin, firstIndex, increment, numSamples, gain, outL, outR,
+                                               quality, direct);
+            return;
     }
 }
 } // namespace drumblend::engine

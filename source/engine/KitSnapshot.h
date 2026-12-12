@@ -61,7 +61,8 @@ public:
     std::uint32_t seed = 1;    // round-robin seed (VEL-10)
     std::uint64_t version = 0; // increases with every published snapshot
     bool resetRoundRobinOnPlay = true;
-    std::uint32_t usedMicSlots = 0; // bit s set = a loaded sound plays through kit mic slot s
+    std::uint32_t usedMicSlots = 0;   // bit s set = a loaded sound plays through kit mic slot s
+    std::uint32_t purgedMicSlots = 0; // bit s set = kit mic slot s is manually purged (MXR-06, MEM-11)
 
     // Bit i set = pad i listens to this note.
     std::array<std::uint16_t, 128> padsForNote {};

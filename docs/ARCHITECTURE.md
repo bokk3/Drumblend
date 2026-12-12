@@ -1,6 +1,6 @@
 # Architecture
 
-How the code is organised today (M0–M6 and M5b). The target architecture for the engine, mixer and GUI is in `SPEC.md` §7–§15.
+How the code is organised today (M0–M7). The target architecture for the engine, mixer and GUI is in `SPEC.md` §7–§15.
 
 ## Build targets
 
@@ -26,10 +26,11 @@ drumblend-import (console app) ──► drumblend_library
 |---|---|
 | `PluginProcessor` | Buses (stereo main + 15 stereo aux, disabled by default), owns the snapshot store, `KitManager` and `DrumEngine`. `processBlock` reads the transport, waits for pending loads in offline renders (ST-09) and hands the engine the channels of every bus the host has enabled. State: `DrumBlendState` → `Parameters` + `Kit` + `Editor` |
 | `state/Parameters` | The 313 automatable parameters of SPEC Appendix A. IDs, order and version hint 1 are frozen (P-6). Includes the fader taper (D-0004) |
-| `state/KitManager` | The kit on the non-audio side (below) |
-| `library/LibraryRegistry` | `libraries.json`: every library on this machine, shared by all instances, live updates and offline detection (LIB-19..22, D-0052) |
-| `import/ImportSession` | The Import Wizard's model over `runImport`: steps, hand assignments, Review edits, save/resume (D-0053) |
-| `gui/ImportWizard`, `gui/WizardPages` | The wizard overlay and its eight pages; work runs on a worker thread |
+| `state/KitManager` | The kit on the non-audio side (below), including pre-load RAM estimates, over-budget policy handling, manual mic purge, and trigger-prioritised loading |
+| `state/MemoryManager` | Process-wide shared sample cache (`SharedResourcePointer`) and RAM budget accounting across instances (MEM-04, MEM-08, MEM-10, MEM-12, D-0059) |
+| `library/LibraryRegistry` | `libraries.json`: every library on this machine, shared by all instances, live updates, offline detection, and post-import mic metadata editing (LIB-19..22, MIC-10, D-0052, D-0058) |
+| `import/ImportSession` | The Import Wizard's model over `runImport`: steps, pre-analysis loudness measurement, layer templates/overrides, hand assignments, Review edits, save/resume (D-0053, D-0058) |
+| `gui/ImportWizard`, `gui/WizardPages` | The wizard overlay and its eight pages (including Map regex toggle, Mics drag-drop, Layers loudness scatter & range bar, Validate grouping/tech details, Review matrix & per-hit corrections); work runs on a worker thread |
 | `state/Migration` | Schema upgrades of project state and kit presets, step by step (ST-04, D-0046) |
 | `state/UndoHistory` | Undo/redo of user edits: snapshots of kit + parameters at the end of each gesture or kit edit (ST-10, D-0048) |
 | `state/Presets` | Kit, mix and blend presets, starter kits, auto-fill (ST-05, D-0049) |
@@ -42,13 +43,14 @@ drumblend-import (console app) ──► drumblend_library
 ```
 DrumBlendEditor (LookAndFeel, TooltipWindow, VBlankAttachment, DragAndDropContainer)
 └─ content (logical size ≥ 1000 × 640, scaled 75–200 %)
-   ├─ Header        logo, view tabs, CPU / voices / RAM, master meter, settings
+   ├─ Header        logo, view tabs, CPU / voices / RAM (used/budget), master meter, settings
    ├─ KitView       PadGrid │ VelocityMicMap + CurveEditor + velocity settings │ MicBlendPanel (BlendPad) │ playback
-   ├─ MixerView     PadStrip × 16 (scrolling) │ MicStrip × used slots │ MasterStrip (meter, correlation, LUFS)
+   ├─ MixerView     PadStrip × 16 (scrolling) │ MicStrip × used slots (VCA + manual Purge) │ MasterStrip (meter, correlation, LUFS)
    ├─ AlignView     waveforms per mic + sum, offsets, polarity, correlation, auto-align, A/B
    ├─ BrowserView   libraries, categories, tags │ sound table (drag source) │ preview panel
-   ├─ StatusBar     library / loading / warnings, MIDI light, help text of the hovered control
-   └─ SettingsPanel overlay
+   ├─ StatusBar     library / loading % / warnings / paging warning, MIDI light, help text of the hovered control
+   ├─ SettingsPanel overlay (Libraries + inline Edit mics, Memory format/budget/breakdown, Sound, Display, About)
+   └─ OverBudgetDialog non-modal overlay when a load exceeds the memory budget (MEM-05)
 ```
 
 | File | Role |
@@ -61,10 +63,10 @@ DrumBlendEditor (LookAndFeel, TooltipWindow, VBlankAttachment, DragAndDropContai
 
 The GUI reads the engine only through atomics (meters, pad activity, voice count) and edits through the kit and the parameters (GUI-05). Views do nothing on a frame while hidden. Change detection is by counters: `KitManager::getChangeCount()` moves with every kit edit and load-state change; parameter changes (host automation included) set a flag that the next frame turns into `parametersChanged()`.
 
-## Playback engine (`source/engine/`, M2–M4)
+## Playback engine (`source/engine/`, M2–M4, M7)
 
 ```
-GUI / host state ──► KitManager ──(loader threads)──► SoundData (RAM, padded float buffers)
+GUI / host state ──► KitManager ──(loader threads + MemoryManager cache)──► SoundData (RAM: Float32 / Int24 / Int16)
                          │
                          └─ builds an immutable KitSnapshot ──► SnapshotStore ──acquire()──► DrumEngine (audio thread)
                                                                      ▲                           │
@@ -77,16 +79,16 @@ GUI / host state ──► KitManager ──(loader threads)──► SoundData 
 
 | File | Role |
 |---|---|
-| `SoundData` | Decoded sound: per layer, per round robin, per mic a padded buffer (64 zeros each side) plus the import's per-hit corrections; calibration per mic. `activeVoices` counts voices playing it |
-| `KitSnapshot` | Everything the audio thread needs except automatable parameters: per pad the sound, MIDI notes, velocity map, round-robin / trigger / alignment mode and custom offsets, blend mode and law, per-layer blend overrides, user polarity per mic, the re-measured covariance (MIX-07), Tight timing, polyphony, choke group and times, sound-mic → kit-slot map. `SnapshotStore` publishes it with an atomic pointer and frees old snapshots and sounds only when the audio thread no longer uses them (ENG-29/30) |
+| `SoundData` | Decoded sound (`SampleSource`, ENG-24): per layer, per round robin, per mic a padded planar buffer (64 zeros each side) in `Float32`, packed `Int24` or TPDF-dithered `Int16` (MEM-02), page-prefaulted (MEM-10), with per-hit corrections, fingerprint change detection (MEM-14), `bad_alloc` resilience (MEM-07), manifest-only estimator `estimateSoundBytes` (MEM-03), and process-wide atomic live byte accounting. `activeVoices` counts voices playing it |
+| `KitSnapshot` | Everything the audio thread needs except automatable parameters: per pad the sound, MIDI notes, velocity map, round-robin / trigger / alignment mode and custom offsets, blend mode and law, per-layer blend overrides, user polarity per mic, the re-measured covariance (MIX-07), Tight timing, polyphony, choke group and times, sound-mic → kit-slot map, and `purgedMicSlots` bitmask (MXR-06). `SnapshotStore` publishes it with an atomic pointer and frees old snapshots and sounds only when the audio thread no longer uses them (ENG-29/30) |
 | `Velocity` | Velocity curve, zones with disabled and locked layers, intra-layer and extra range gain (VEL-01..08), all precomputed into 128-entry tables. `RoundRobin`: cycle, random without repeat, off; seeded xorshift (VEL-09..11) |
-| `Interpolator` | Direct copy (bit-exact), Hermite, and Kaiser sinc (16/32/64 taps, 512 phases, 9 cutoffs) centred on the read position. At unity speed a fractional mic offset uses one kernel per block |
+| `Interpolator` | Templated over `Float32`/`Int24`/`Int16` channel readers (MEM-02): Direct copy (bit-exact), Hermite, and Kaiser sinc (16/32/64 taps, β = 9.0, 512 phases, 9 cutoffs, D-0057) centred on the read position. At unity speed a fractional mic offset uses one kernel per block |
 | `Voice` | One hit group: one read position for all mics (P-1), per-mic start offsets (corrections + alignment, PH-04/10) and constant gains (velocity × trim × polarity × correction), one envelope (attack, hold, decay, release, end fade) and one fade for steal/choke/all-sound-off (ENG-18) |
 | `Blend` | Blend math (§9): Linked normalisation, Free faders, the four laws, Smart gain `g(w)` with the user polarity folded into the covariance, and the Linked drag rule (MIX-05). Real-time safe |
 | `PhaseAnalysis` | Non-real-time, on the audio in RAM: auto-align (§10.5: band-passed cross-correlation or onsets, median over the round robins, polarity, confidence) and the covariance re-measurement for Smart (MIX-07) |
 | `Mixer` | Pan laws, balance, the mute/solo matrix (MXR-07) |
 | `Metering` | `MeterTap` (audio thread → atomics) and `MeterBallistics` (GUI side: hold, fall, RMS window, correlation, clip latch) |
-| `DrumEngine` | Splits each block at MIDI events (ENG-19), maps notes to pads (one layer, or two inside a crossfade zone), handles choke groups, per-pad polyphony and the global voice limit (fading voices use overflow slots), GUI auditions through a lock-free FIFO. Renders one pad channel at a time into its mono and stereo sums, applies pan, width and balance, meters it and routes it to its aux or to Main; then the master fader and meter on Main (§11, D-0033) |
+| `DrumEngine` | Splits each block at MIDI events (ENG-19), maps notes to pads (one layer, or two inside a crossfade zone) with MEM-09 fallbacks (missing RR → another RR, missing layer → nearest preferring softer, missing/purged mic → absent), handles choke groups, per-pad polyphony and the global voice limit (fading voices use overflow slots), GUI auditions through a lock-free FIFO. Renders one pad channel at a time into its mono and stereo sums, applies pan, width and balance, meters it and routes it to its aux or to Main; then the master fader and meter on Main (§11, D-0033) |
 
 Key rules:
 
@@ -127,7 +129,7 @@ runImport (Importer)
   suggestMicSetup                MicSetup          Mics
   buildPlan                      ImportPlan        Layers   (sounds -> layers -> hits -> mic files)
   analyseHit  (thread pool)      HitAnalyzer       measure each hit group once
-  assignLayersByLoudness         ImportPlan        (loudness mode)
+  applyLayerOverrides            ImportPlan        loudness clustering, per-sound overrides, exclusions, renames (LAY-03)
   runLibraryChecks               ImportAnalysis    QA-05/13/14/16/17
   chooseReferenceMic             ImportAnalysis
   analyseSound  (per sound)      ImportAnalysis    other checks + fixes, calibration -> SoundDefinition
@@ -181,7 +183,8 @@ Design rules:
 | `StateTests` | M6: T-STATE-1/2/3, T-MIG-1/2 (with `fixtures/state-v1.xml`), undo/redo (steps, automation is no step, 100-step limit, no reloads), kit/mix/blend presets, starter kits and auto-fill, the modified mark, MIDI learn (CC and note, applied in the same block, saved), moved / re-imported / renamed libraries (LIB-12, LIB-18) |
 | `GuiTests` | M5: blend pad geometry (corners, edge midpoints, centre, round trips), text contrast, editor open time and every view, size and scale presets, the minimum size, accessible titles and tooltips on every control, shared selection and arrow keys, mixer controls (typed values, wheel, exclusive solo, rack = Mic Blend panel), Velocity × Mic map model, curve, Browser (filter, load, drag description, keep blend off), Align view (offsets, polarity), settings reaching the engine, editor frame cost. `[.screenshots]` renders every view to PNG for review |
 | `PreviewTests` | M5: preview = pad render, −6 dB trim, preview player (interrupt, stop, rate change, freeing), preview service and level-matched A/B, browser preview, momentary loudness (EBU Tech 3341 case 1), settings file (round trip, invalid values, damaged file, other instances), velocity zones / disabled layers / vMin in the engine, pad copy/paste, mic slot identity, memory |
-| `EngineTests` | Through the real processor on an imported demo library: T-NULL-1 (bit-exact), T-MIDI-1, T-BLOCK-1 (every block size), T-RR-1, T-CLICK-1 (choke, steal, CC 120), T-RT-1 (no allocations, via `AllocationCounter`), library alignment, velocity maps, round robins, interpolation accuracy, snapshot reclamation, kit state. `[.benchmark]` measures CPU load |
+| `EngineTests` | Through the real processor on an imported demo library: T-NULL-1 (bit-exact), T-MIDI-1, T-BLOCK-1 (every block size), T-RR-1, T-CLICK-1 (choke, steal, CC 120), T-RT-1 (no allocations, via `AllocationCounter`), T-SR-1 (sample-rate onset accuracy + +12 st aliasing), ENG-07 safety fade, ENG-15/16 polyphony/steal, library alignment, velocity maps, round robins, interpolation accuracy, snapshot reclamation, kit state. `[.benchmark]` measures CPU load |
+| `MemoryTests` | M7: T-MEM-1 (allocation-failure injection + partial load + MEM-09 fallbacks), T-MEM-2 (pre-load estimate vs actual across Float32/Int24/Int16), T-MEM-3 (missing RR/layer/mic/empty fallbacks), T-MEM-4 (Int24 bit-exact, Int16 TPDF ≤ −90 dBFS), T-MEM-5 (kit switch peak + shared cache + ENG-30 safety), T-MEM-6 (changed/truncated/deleted files), manual mic purge (MXR-06, MEM-11), over-budget headless policy & editor prompt (MEM-05/06), trigger-prioritised load order (MEM-16), and M7 GUI views |
 
 `EngineRig.h` holds the shared demo library and processor rig of the render tests (pan law 0 dB as T-NULL-1 prescribes; buses can be enabled as a host does). `Fixture.h` writes hand-made one-sound libraries with mono or stereo mics. `JuceTestEnvironment.cpp` gives each test run a JUCE message manager. `TestSupport.h` has a temp-folder helper and Catch2 printing for `juce::String`.
 

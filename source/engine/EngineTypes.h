@@ -53,4 +53,34 @@ enum class InterpolationQuality : std::uint8_t
     high,     // 32-tap sinc
     ultra     // 64-tap sinc (offline)
 };
+
+// RAM sample storage format (SPEC MEM-02): all mics of a hit group always share it.
+enum class StorageFormat : std::uint8_t
+{
+    float32, // 4 bytes/sample (default, fastest)
+    int24,   // 3 bytes/sample packed (-25 %, bit-exact for 24-bit sources)
+    int16    // 2 bytes/sample + TPDF dither (-50 % "Eco", dither applied once at load)
+};
+
+inline constexpr size_t bytesPerSample (StorageFormat format) noexcept
+{
+    switch (format)
+    {
+        case StorageFormat::float32:
+            return 4;
+        case StorageFormat::int24:
+            return 3;
+        case StorageFormat::int16:
+            return 2;
+    }
+    return 4;
+}
+
+// Over-budget policy when loading without an open editor above the hard limit (SPEC MEM-06).
+enum class OverBudgetPolicy : std::uint8_t
+{
+    reduceRrThenInt16, // default: keep at most 2 RRs per layer, then switch to Int16
+    compactFormat,     // switch to Int16 (keeping all RRs)
+    loadAnyway         // attempt full load (still bounded by MEM-07 allocation checks)
+};
 } // namespace drumblend::engine

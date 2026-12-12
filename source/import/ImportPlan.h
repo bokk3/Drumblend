@@ -21,6 +21,7 @@ struct MicFiles
 struct PlanHit
 {
     int sound = -1;
+    juce::String key; // stable hit identity (first source file relativePath) for LAY-03 overrides
     juce::String layerToken;
     juce::String rrToken;
     double rrSort = 0.0;
@@ -71,6 +72,9 @@ juce::Result buildPlan (const std::vector<SourceFile>& files, const TokenPattern
 
 // Loudness mode (LAY-01): replaces the layers of every sound by clusters of the given per-hit loudness (LUFS).
 void assignLayersByLoudness (ImportPlan& plan, const std::vector<float>& hitLoudness, const LayerSetup& layers);
+
+// Applies loudness clustering (global or per-sound) and all per-sound layer overrides (LAY-01..04, GUI-53).
+void applyLayerOverrides (ImportPlan& plan, const std::vector<float>& hitLoudness, const LayerSetup& layers);
 
 juce::String guessCategory (const juce::String& soundName, const juce::String& path);
 } // namespace drumblend::importer

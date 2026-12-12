@@ -88,9 +88,19 @@ public:
                 line = strings::padEmpty;
                 break;
             case state::PadState::loading:
-                line = status.soundName + " (" + strings::padLoading + ")";
+                line = status.soundName + " (" + strings::padLoading + " " +
+                       juce::String (juce::roundToInt (status.loadProgress * 100.0f)) + "%)";
                 break;
             case state::PadState::ready:
+                if (status.filesChanged)
+                {
+                    line = status.soundName + " (" + strings::padChanged + ")";
+                    lineColour = theme::warning;
+                }
+                break;
+            case state::PadState::partial:
+                line = status.soundName + " (" + strings::padPartial + ")";
+                lineColour = theme::warning;
                 break;
             case state::PadState::missing:
                 line = status.soundName + " (" + strings::padMissing + ")";

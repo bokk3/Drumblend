@@ -204,6 +204,14 @@ TEST_CASE ("Library registry: add, rename, remove, other processes, offline (LIB
     REQUIRE (other.reload().wasOk());
     CHECK (other.getEntries()[0].online);
 
+    // LIB-22: a reference-in-place library also goes offline when its source recordings folder is unplugged.
+    REQUIRE (source.moveFileTo (temp / "src-away"));
+    REQUIRE (other.reload().wasOk());
+    CHECK_FALSE (other.getEntries()[0].online);
+    REQUIRE ((temp / "src-away").moveFileTo (source));
+    REQUIRE (other.reload().wasOk());
+    CHECK (other.getEntries()[0].online);
+
     registry.remove (id);
     CHECK (registry.getEntries().empty());
     CHECK ((temp / "lib").isDirectory()); // removing from the list deletes nothing
@@ -213,30 +221,36 @@ TEST_CASE ("T-LIB-1: a project resolves after its library is removed and importe
 {
     TempFolder temp;
     const auto source = makeSource (temp / "src");
-    auto import = [&] (const juce::File& root)
+    auto import = [&] (const juce::File& root, const juce::String& name)
     {
         ImportSession s;
         s.sourceFolder = source;
         s.libraryRoot = root;
         REQUIRE (s.scan (true).wasOk());
+        s.profile.libraryName = name;
         REQUIRE (s.write (nullptr, nullptr).written);
     };
-    import (temp / "first");
+    import (temp / "first", "First Import");
 
     juce::MemoryBlock saved;
     juce::AudioBuffer<float> reference;
     const std::vector<Event> notes { { 0, noteOn (36, 120) }, { 4000, noteOn (37, 70) }, { 8000, noteOn (36, 40) } };
+    juce::String originalId;
     {
         Rig rig;
         rig.put (0, temp / "first", "Kick_Deep");
         rig.put (1, temp / "first", "Snare_Brass");
+        originalId = rig.processor.getKit().getPadProperty (0, state::kitIds::libraryId).toString();
         reference = rig.render (12000, notes);
         rig.processor.getStateInformation (saved);
     }
 
-    // The library goes, the same recordings are imported again elsewhere and registered (the wizard does that).
+    // The library goes, the same recordings are imported again under a different name -> genuinely different libraryId.
     (temp / "first").deleteRecursively();
-    import (temp / "again");
+    import (temp / "again", "Reimported Elsewhere");
+    library::LibraryDefinition againDef;
+    REQUIRE (library::manifest::readFile ((temp / "again").getChildFile ("library.json"), againDef).wasOk());
+    REQUIRE (againDef.id != originalId);
     {
         Rig probe;
         REQUIRE (probe.processor.getRegistry().addOrUpdate (temp / "again", source).wasOk());
@@ -247,6 +261,7 @@ TEST_CASE ("T-LIB-1: a project resolves after its library is removed and importe
     rig.settle();
     CHECK (rig.processor.getKit().getPadStatus (0).state == state::PadState::ready);
     CHECK (rig.processor.getKit().getPadStatus (1).state == state::PadState::ready);
+    CHECK (rig.processor.getKit().getPadProperty (0, state::kitIds::libraryId).toString() == againDef.id);
     CHECK (identical (rig.render (12000, notes), reference));
 }
 
@@ -484,4 +499,144 @@ TEST_CASE ("Import Wizard: every step, then the library is in the registry and t
     }
     importer::useDocumentsFolderForTesting (
         juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("drumblend-test-docs"));
+}
+
+TEST_CASE ("IMP-15: CLI supports --source, validate --strict, and writes report on strict failure", "[import][cli]")
+{
+    const auto testExe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+    const auto configDir = testExe.getParentDirectory().getFileName();
+    const auto cli = testExe.getParentDirectory()
+                         .getParentDirectory()
+                         .getParentDirectory()
+                         .getChildFile ("drumblend-import_artefacts")
+                         .getChildFile (configDir)
+                         .getChildFile ("drumblend-import" + testExe.getFileExtension());
+    if (! cli.existsAsFile())
+        return; // only runs when drumblend-import is built alongside DrumBlendTests
+
+    TempFolder temp;
+    const auto cleanSrc = makeSource (temp / "clean");
+    const auto outLib = temp / "lib";
+
+    // SPEC IMP-15 shorthand: --source + --out without subcommand.
+    {
+        juce::ChildProcess proc;
+        REQUIRE (proc.start (juce::StringArray { cli.getFullPathName(), "--source", cleanSrc.getFullPathName(), "--out",
+                                                 outLib.getFullPathName(), "--strict" }));
+        REQUIRE (proc.waitForProcessToFinish (60000));
+        CHECK (proc.getExitCode() == 0);
+        CHECK (outLib.getChildFile ("library.json").existsAsFile());
+    }
+
+    // Generate a source with a warning (DC offset) to verify --strict on validate and report output on import --strict.
+    demo::Spec warnSpec;
+    warnSpec.sounds.resize (1);
+    warnSpec.breakage = demo::Breakage::dcOffset;
+    demo::generate (warnSpec, temp / "warn-src");
+
+    {
+        juce::ChildProcess proc;
+        REQUIRE (proc.start (juce::StringArray { cli.getFullPathName(), "validate",
+                                                 (temp / "warn-src").getFullPathName(), "--strict" }));
+        REQUIRE (proc.waitForProcessToFinish (60000));
+        CHECK (proc.getExitCode() == 1);
+    }
+    {
+        const auto report = temp / "strict-report.html";
+        juce::ChildProcess proc;
+        REQUIRE (proc.start (juce::StringArray {
+            cli.getFullPathName(), "--source", (temp / "warn-src").getFullPathName(), "--out",
+            (temp / "strict-lib").getFullPathName(), "--report", report.getFullPathName(), "--strict" }));
+        REQUIRE (proc.waitForProcessToFinish (60000));
+        CHECK (proc.getExitCode() == 1);
+        CHECK_FALSE ((temp / "strict-lib").exists());
+        CHECK (report.existsAsFile());
+        CHECK (report.withFileExtension ("csv").existsAsFile());
+    }
+}
+
+TEST_CASE ("Post-import mic metadata edit updates library.json, profile and live kit slots (MIC-10)", "[library][mics]")
+{
+    TempFolder temp;
+    const auto source = makeSource (temp / "src");
+    const auto libRoot = temp / "lib";
+
+    ImportSession session;
+    session.sourceFolder = source;
+    session.libraryRoot = libRoot;
+    REQUIRE (session.scan (true).wasOk());
+    const auto written = session.write (nullptr, nullptr);
+    REQUIRE (written.written);
+
+    // Register library in a live processor's registry and load a sound onto pad 0.
+    Rig rig;
+    auto& registry = rig.processor.getRegistry();
+    REQUIRE (registry.addOrUpdate (libRoot, source, session.profile.libraryName).wasOk());
+    const auto entry = registry.findByRoot (libRoot);
+    REQUIRE (entry.has_value());
+
+    rig.put (0, libRoot, "Snare_Brass");
+
+    // Read current library.json mics, reverse order, edit names/colours/kinds/weights/ref.
+    library::LibraryDefinition before;
+    REQUIRE (library::manifest::readFile (libRoot.getChildFile ("library.json"), before).wasOk());
+    REQUIRE (before.mics.size() >= 2);
+
+    auto edited = before.mics;
+    std::reverse (edited.begin(), edited.end());
+    edited[0].name = "Renamed Mic Zero";
+    edited[0].shortName = "RM0";
+    edited[0].colour = juce::Colour (0xff112233u);
+    edited[0].kind = library::MicKind::room;
+    edited[0].defaultWeight = 0.72f;
+    const auto newRef = edited[0].id;
+
+    REQUIRE (registry.updateMicMetadata (entry->libraryId, edited, newRef).wasOk());
+
+    // 1. library.json updated on disk.
+    library::LibraryDefinition after;
+    REQUIRE (library::manifest::readFile (libRoot.getChildFile ("library.json"), after).wasOk());
+    REQUIRE (after.mics.size() == edited.size());
+    CHECK (after.mics[0].id == edited[0].id);
+    CHECK (after.mics[0].name == "Renamed Mic Zero");
+    CHECK (after.mics[0].shortName == "RM0");
+    CHECK (after.mics[0].colour == juce::Colour (0xff112233u));
+    CHECK (after.mics[0].kind == library::MicKind::room);
+    CHECK (after.mics[0].defaultWeight == Approx (0.72f));
+    CHECK (after.referenceMic == newRef);
+
+    // 2. import-profile.dbimport kept in sync.
+    ImportProfile savedProfile;
+    REQUIRE (loadProfile (ImportSession::profileFileOf (libRoot), savedProfile).wasOk());
+    REQUIRE (savedProfile.micSetup.mics.size() >= edited.size());
+    CHECK (savedProfile.micSetup.mics[0].id == edited[0].id);
+    CHECK (savedProfile.micSetup.mics[0].name == "Renamed Mic Zero");
+    CHECK (savedProfile.micSetup.mics[0].shortName == "RM0");
+    CHECK (savedProfile.micSetup.referenceMic == newRef);
+
+    // 3. Registry entry mic order updated + live KitManager slots updated without reloading audio.
+    const auto refreshedEntry = registry.find (entry->libraryId);
+    REQUIRE (refreshedEntry.has_value());
+    CHECK (refreshedEntry->mics[0] == edited[0].id);
+
+    registry.dispatchPendingMessages();
+    const auto slots = rig.processor.getKit().getMicSlots();
+    const auto slotIdx = rig.processor.getKit().getMicSlot (entry->libraryId, edited[0].id);
+    REQUIRE (juce::isPositiveAndBelow (slotIdx, 8));
+    CHECK (slots[static_cast<size_t> (slotIdx)].name == "Renamed Mic Zero");
+    CHECK (slots[static_cast<size_t> (slotIdx)].shortName == "RM0");
+    CHECK (slots[static_cast<size_t> (slotIdx)].colour == juce::Colour (0xff112233u));
+
+    // 4. Negative checks: changing ID, channel count or mic count is rejected (MIC-10).
+    auto badId = edited;
+    badId[0].id = "brand_new_id";
+    CHECK (registry.updateMicMetadata (entry->libraryId, badId, newRef).failed());
+
+    auto badChannels = edited;
+    badChannels[0].channels = badChannels[0].channels == 1 ? 2 : 1;
+    CHECK (registry.updateMicMetadata (entry->libraryId, badChannels, newRef).failed());
+
+    auto badCount = edited;
+    badCount.pop_back();
+    CHECK (registry.updateMicMetadata (entry->libraryId, badCount, newRef).failed());
 }

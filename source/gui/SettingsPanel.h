@@ -27,6 +27,7 @@ private:
     void settingsChanged() override { refresh(); }
     void librariesChanged() override { refresh(); }
     const library::RegistryEntry* selectedLibrary() const;
+    void openMicEditor (const library::RegistryEntry& entry);
     void removeLibrary (const library::RegistryEntry& entry);
     void refresh();
     juce::Rectangle<int> panelBounds() const;
@@ -35,20 +36,24 @@ private:
     void paintListBoxItem (int row, juce::Graphics&, int width, int height, bool selected) override;
 
     EditorContext& context;
-    juce::Label title, librariesTitle, memoryTitle, memoryText, soundTitle, displayTitle, aboutTitle, aboutText,
-        voicesNote;
+    juce::Label title, librariesTitle, memoryTitle, memoryText, memoryBreakdownText, soundTitle, displayTitle,
+        aboutTitle, aboutText, voicesNote;
     juce::ListBox libraryList { "libraries", nullptr };
     juce::TextButton addButton { strings::libAddExisting }, removeButton { strings::libRemove },
         closeButton { strings::close }, importButton { strings::importButton },
         addSoundsButton { strings::libAddSounds }, reimportButton { strings::libReimport },
-        convertButton { strings::libConvert }, renameButton { strings::libRename },
-        relocateButton { strings::libRelocate }, reportButton { strings::libReport };
-    std::unique_ptr<ChoiceBox> voicesBox, realtimeBox, offlineBox, panLawBox, noteNamesBox, scaleBox;
+        convertButton { strings::libConvert }, editMicsButton { strings::libEditMics },
+        renameButton { strings::libRename }, relocateButton { strings::libRelocate },
+        reportButton { strings::libReport };
+    std::unique_ptr<ChoiceBox> storageFormatBox, budgetBox, overBudgetBox, voicesBox, realtimeBox, offlineBox,
+        panLawBox, noteNamesBox, scaleBox;
+    std::vector<std::pair<juce::Label*, juce::Component*>> memoryRows;
     ValueControl stealFade { ValueControl::Style::bar };
     juce::ToggleButton resetRrButton { strings::resetRr }, tooltipsButton { strings::tooltips };
     std::vector<std::pair<juce::Label*, juce::Component*>> rows;
     std::vector<std::unique_ptr<juce::Label>> captions;
     std::unique_ptr<juce::FileChooser> chooser;
     std::vector<library::RegistryEntry> entries;
+    std::unique_ptr<juce::Component> micEditor;
 };
 } // namespace drumblend

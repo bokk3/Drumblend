@@ -45,6 +45,16 @@ const std::initializer_list<std::pair<const char*, engine::PanLaw>> panLaws { { 
 const std::initializer_list<std::pair<const char*, NoteNames>> noteConventions { { "C3", NoteNames::c3 },
                                                                                  { "C4", NoteNames::c4 },
                                                                                  { "C5", NoteNames::c5 } };
+const std::initializer_list<std::pair<const char*, engine::StorageFormat>> storageFormats {
+    { "float32", engine::StorageFormat::float32 },
+    { "int24", engine::StorageFormat::int24 },
+    { "int16", engine::StorageFormat::int16 }
+};
+const std::initializer_list<std::pair<const char*, engine::OverBudgetPolicy>> overBudgetPolicies {
+    { "reduceRrThenInt16", engine::OverBudgetPolicy::reduceRrThenInt16 },
+    { "compactFormat", engine::OverBudgetPolicy::compactFormat },
+    { "loadAnyway", engine::OverBudgetPolicy::loadAnyway }
+};
 
 template <typename T>
 T number (const juce::var& json, const char* name, T fallback, T lo, T hi)
@@ -177,6 +187,9 @@ juce::var Settings::toJson (const SettingsData& d)
     object->setProperty ("tooltips", d.tooltips);
     object->setProperty ("resetRoundRobinOnPlay", d.resetRoundRobinOnPlay);
     object->setProperty ("keepBlendOnSwap", d.keepBlendOnSwap);
+    object->setProperty ("storageFormat", enumText (d.storageFormat, storageFormats));
+    object->setProperty ("memoryBudgetMb", d.memoryBudgetMb);
+    object->setProperty ("overBudgetPolicy", enumText (d.overBudgetPolicy, overBudgetPolicies));
     return json;
 }
 
@@ -199,6 +212,9 @@ SettingsData Settings::fromJson (const juce::var& json)
     d.tooltips = flag (json, "tooltips", d.tooltips);
     d.resetRoundRobinOnPlay = flag (json, "resetRoundRobinOnPlay", d.resetRoundRobinOnPlay);
     d.keepBlendOnSwap = flag (json, "keepBlendOnSwap", d.keepBlendOnSwap);
+    d.storageFormat = enumValue (json.getProperty ("storageFormat", {}), storageFormats, d.storageFormat);
+    d.memoryBudgetMb = number (json, "memoryBudgetMb", d.memoryBudgetMb, 0, 131072);
+    d.overBudgetPolicy = enumValue (json.getProperty ("overBudgetPolicy", {}), overBudgetPolicies, d.overBudgetPolicy);
     return d;
 }
 

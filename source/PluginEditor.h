@@ -88,6 +88,7 @@ private:
     std::unique_ptr<BrowserView> browserView;
     std::unique_ptr<SettingsPanel> settingsPanel;
     std::unique_ptr<ImportWizard> wizard;
+    std::unique_ptr<juce::Component> overBudgetOverlay;
     bool dropHighlight = false;
     std::unique_ptr<juce::TooltipWindow> tooltipWindow;
     std::unique_ptr<juce::VBlankAttachment> vblank;

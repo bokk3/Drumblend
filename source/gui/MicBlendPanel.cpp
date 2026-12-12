@@ -117,7 +117,7 @@ void BlendPad::paint (juce::Graphics& g)
             if (shares[i] >= 0.005f)
                 parts.add (info[static_cast<size_t> (slots[i])].shortName + " " +
                            juce::String (juce::roundToInt (shares[i] * 100.0f)));
-        const auto text = parts.joinIntoString (juce::String::fromUTF8 (" Â· "));
+        const auto text = parts.joinIntoString (juce::String::fromUTF8 (" \xc2\xb7 "));
         const juce::Font font (theme::font (theme::textSmall, true));
         const auto width = static_cast<float> (juce::GlyphArrangement::getStringWidthInt (font, text) + 12);
         auto box = juce::Rectangle<float> (width, 18.0f).withCentre (puck.translated (0.0f, -20.0f));
@@ -286,8 +286,11 @@ void MicBlendPanel::rebuild()
     {
         const auto slot = row.slot;
         const auto& slotInfo = info[static_cast<size_t> (slot)];
-        row.value->setColour (context.micColour (slot));
-        row.value->setLabel (slotInfo.shortName);
+        const bool isPurged = slotInfo.purged;
+        row.value->setColour (isPurged ? theme::textSecondary.withAlpha (0.4f) : context.micColour (slot));
+        row.value->setLabel (isPurged ? slotInfo.shortName + " (purged)" : slotInfo.shortName);
+        row.value->setAlpha (isPurged ? 0.5f : 1.0f);
+        row.polarity->setAlpha (isPurged ? 0.5f : 1.0f);
         row.polarity->setTitle (slotInfo.name + " " + strings::tipMicPolarity);
         row.polarity->setToggleState (kit.isMicPolarityFlipped (pad, row.micId), juce::dontSendNotification);
         row.polarity->onClick = [this, pad, id = row.micId, button = row.polarity.get()]
@@ -297,6 +300,9 @@ void MicBlendPanel::rebuild()
         spec.name = slotInfo.name;
         auto* parameters = &context.parameters;
         auto* kitPtr = &kit;
+        if (layer < 0)
+            if (auto* param = parameters->getParameter (params::padMicId (pad, slot)))
+                spec.parameterIndex = param->getParameterIndex();
         if (freeMode)
         {
             // Free (MIX-02): the raw weight is the mic's fader, shown in dB.

@@ -12,16 +12,10 @@ namespace
 {
 constexpr float minConfidence = 0.3f; // §10.5 step 6
 
-// A read-only AudioBuffer view of one channel (or all channels) of a mic, without the padding.
+// Decodes one channel (or all channels) of a mic into a float buffer without padding (works for all MEM-02 formats).
 juce::AudioBuffer<float> view (const MicAudio& mic, int channel = -1)
 {
-    auto** data = const_cast<float**> (mic.audio.getArrayOfReadPointers());
-    std::array<float*, 2> pointers {};
-    const auto first = channel < 0 ? 0 : std::min (channel, mic.numChannels() - 1);
-    const auto count = channel < 0 ? mic.numChannels() : 1;
-    for (int ch = 0; ch < count; ++ch)
-        pointers[static_cast<size_t> (ch)] = data[first + ch] + samplePadding;
-    return juce::AudioBuffer<float> (pointers.data(), count, static_cast<int> (mic.length));
+    return mic.copyToBuffer (channel);
 }
 
 int resolveLayer (const SoundData& sound, int layer)

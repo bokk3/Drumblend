@@ -96,7 +96,8 @@ public:
     {
         addSounds,
         reimport,
-        convert
+        convert,
+        editMics
     };
     std::function<void (const juce::String& libraryId, LibraryAction action)> manageLibrary;
 

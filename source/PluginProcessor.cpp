@@ -80,10 +80,9 @@ DrumBlendProcessor::DrumBlendProcessor()
             parameterList.push_back (ranged);
             rawValues.push_back (parameters.getRawParameterValue (ranged->getParameterID()));
         }
-    for (auto& c : ccParameter)
-        c = -1;
-    for (auto& c : ccChannel)
-        c = 0;
+    for (auto& ch : ccParameter)
+        for (auto& c : ch)
+            c = -1;
 
     // The library folders of M5/M6 settings move into the registry once.
     if (const auto folders = settings->get().libraryFolders; ! folders.isEmpty())
@@ -96,6 +95,18 @@ DrumBlendProcessor::DrumBlendProcessor()
 
     applySettings();
     applyLibraries();
+    kit.findUnusedMicSlots = [this]
+    {
+        std::vector<int> unused;
+        const auto slots = kit.getMicSlots();
+        for (int s = 0; s < 8; ++s)
+            if (slots[static_cast<size_t> (s)].assigned && ! slots[static_cast<size_t> (s)].purged &&
+                ! isMicSlotActiveOnAnyPad (s))
+                unused.push_back (s);
+        return unused;
+    };
+    kit.onCompactFormatChosen = [this] (engine::StorageFormat fmt)
+    { settings->update ([fmt] (state::SettingsData& d) { d.storageFormat = fmt; }); };
     settings->addChangeListener (this);
     registry->addChangeListener (this);
     history.clear();
@@ -138,6 +149,9 @@ void DrumBlendProcessor::applySettings()
     engine.setStealFadeMs (s.stealFadeMs);
     engine.setPanLaw (s.panLaw);
     kit.setResetRoundRobinOnPlay (s.resetRoundRobinOnPlay);
+    kit.setStorageFormat (s.storageFormat);
+    kit.setMemoryBudgetBytes (s.memoryBudgetMb > 0 ? static_cast<size_t> (s.memoryBudgetMb) * 1024ULL * 1024ULL : 0ULL);
+    kit.setOverBudgetPolicy (s.overBudgetPolicy);
     applyLibraries();
     previews.setRenderSettings (getSampleRate(), s.panLaw);
 }
@@ -241,6 +255,21 @@ bool DrumBlendProcessor::isOutputBusActive (int bus) const
     return b != nullptr && b->isEnabled();
 }
 
+bool DrumBlendProcessor::isMicSlotActiveOnAnyPad (int slot) const
+{
+    if (! juce::isPositiveAndBelow (slot, 8))
+        return false;
+    for (int p = 0; p < engine::numPads; ++p)
+    {
+        if (kit.getPadProperty (p, state::kitIds::soundId).toString().isEmpty())
+            continue;
+        if (const auto* raw = parameters.getRawParameterValue (params::padMicId (p, slot));
+            raw != nullptr && raw->load (std::memory_order_relaxed) > 0.001f)
+            return true;
+    }
+    return false;
+}
+
 juce::AudioProcessorEditor* DrumBlendProcessor::createEditor()
 {
     return new DrumBlendEditor (*this);
@@ -262,7 +291,10 @@ void DrumBlendProcessor::getStateInformation (juce::MemoryBlock& destData)
             juce::ValueTree library { "Library" };
             library.setProperty (prop::id, libraryId, nullptr);
             library.setProperty (prop::name, pad.getProperty (state::kitIds::libraryName), nullptr);
-            library.setProperty (prop::root, pad.getProperty (state::kitIds::libraryRoot), nullptr);
+            const auto libraryRoot = pad.getProperty (state::kitIds::libraryRoot).toString();
+            if (const auto version = kit.getLibraryVersion (juce::File (libraryRoot)); version.isNotEmpty())
+                library.setProperty (prop::version, version, nullptr);
+            library.setProperty (prop::root, libraryRoot, nullptr);
             libraries.appendChild (library, nullptr);
         }
     state.appendChild (libraries, nullptr);
@@ -459,10 +491,13 @@ void DrumBlendProcessor::handleControllers (const juce::MidiBuffer& midi) noexce
                 pushMidiEvent ({ MidiEvent::Type::learnedCc, number, channel, learn, 0.0f });
                 continue;
             }
-            const auto parameter = ccParameter[static_cast<size_t> (number)].load (std::memory_order_relaxed);
-            const auto wanted = ccChannel[static_cast<size_t> (number)].load (std::memory_order_relaxed);
-            if (parameter < 0 || parameter >= static_cast<int> (parameterList.size()) ||
-                (wanted != 0 && wanted != channel))
+            int parameter = juce::isPositiveAndBelow (channel, 17)
+                                ? ccParameter[static_cast<size_t> (channel)][static_cast<size_t> (number)].load (
+                                      std::memory_order_relaxed)
+                                : -1;
+            if (parameter < 0)
+                parameter = ccParameter[0][static_cast<size_t> (number)].load (std::memory_order_relaxed);
+            if (parameter < 0 || parameter >= static_cast<int> (parameterList.size()))
                 continue;
             // The engine reads the value at once (deterministic bounces); the host and GUI hear of it from the message
             // thread, since notifying the host may take locks (RT-02).
@@ -490,7 +525,8 @@ void DrumBlendProcessor::handleMidiEvents()
             {
                 case MidiEvent::Type::learnedCc:
                     if (juce::isPositiveAndBelow (e.c, static_cast<int> (parameterList.size())))
-                        kit.setCcMapping (e.a, 0, parameterList[static_cast<size_t> (e.c)]->getParameterID());
+                        kit.setCcMapping (e.a, juce::jlimit (0, 16, e.b),
+                                          parameterList[static_cast<size_t> (e.c)]->getParameterID());
                     break;
                 case MidiEvent::Type::ccValue:
                     if (juce::isPositiveAndBelow (e.a, static_cast<int> (parameterList.size())))
@@ -510,33 +546,40 @@ void DrumBlendProcessor::syncCcMap()
         return;
     else
         syncedKitChange = change;
-    std::array<int, 128> parameter {};
-    std::array<int, 128> channel {};
-    parameter.fill (-1);
+    std::array<std::array<int, 128>, 17> parameter {};
+    for (auto& ch : parameter)
+        ch.fill (-1);
     for (const auto& mapping : kit.getCcMappings())
         for (size_t i = 0; i < parameterList.size(); ++i)
             if (parameterList[i]->getParameterID() == mapping.parameterId)
-            {
-                parameter[static_cast<size_t> (mapping.cc)] = static_cast<int> (i);
-                channel[static_cast<size_t> (mapping.cc)] = mapping.channel;
-            }
-    for (size_t i = 0; i < 128; ++i)
-    {
-        ccParameter[i] = parameter[i];
-        ccChannel[i] = channel[i];
-    }
+                parameter[static_cast<size_t> (juce::jlimit (0, 16, mapping.channel))]
+                         [static_cast<size_t> (juce::jlimit (0, 127, mapping.cc))] = static_cast<int> (i);
+    for (size_t ch = 0; ch < 17; ++ch)
+        for (size_t i = 0; i < 128; ++i)
+            ccParameter[ch][i].store (parameter[ch][i], std::memory_order_relaxed);
 }
 
 int DrumBlendProcessor::getCcForParameter (int parameterIndex) const
 {
-    for (size_t i = 0; i < 128; ++i)
-        if (ccParameter[i].load() == parameterIndex)
-            return static_cast<int> (i);
+    for (size_t ch = 0; ch < 17; ++ch)
+        for (size_t i = 0; i < 128; ++i)
+            if (ccParameter[ch][i].load (std::memory_order_relaxed) == parameterIndex)
+                return static_cast<int> (i);
     return -1;
 }
 
 void DrumBlendProcessor::timerCallback()
 {
     handleMidiEvents();
+    // MEM-16: remember recently triggered pads so subsequent kit reloads prioritise them.
+    for (int p = 0; p < engine::numPads; ++p)
+    {
+        const auto count = engine.getPadActivity (p).triggers.load (std::memory_order_relaxed);
+        if (count != lastObservedTriggers[static_cast<size_t> (p)])
+        {
+            lastObservedTriggers[static_cast<size_t> (p)] = count;
+            kit.notePadTriggered (p);
+        }
+    }
 }
 } // namespace drumblend

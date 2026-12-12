@@ -49,9 +49,9 @@ KitView::KitView (EditorContext& c)
     crossfadeWarning.setText (strings::crossfadeWarning, juce::dontSendNotification);
     styleCaption (outputWarning, theme::textSmall);
     outputWarning.setColour (juce::Label::textColourId, theme::warning);
-    for (auto* c2 :
-         std::initializer_list<juce::Component*> { &padHint, &mapHint, &padTitle, &padGrid, &velocityMap, &curveEditor,
-                                                   &blendPanel, &browseButton, &fixedButton, &tightButton })
+    for (auto* c2 : std::initializer_list<juce::Component*> { &padHint, &mapHint, &padTitle, &padGrid, &velocityMap,
+                                                              &curveEditor, &blendPanel, &browseButton, &fixedButton,
+                                                              &tightButton, &selfChokeButton })
         addAndMakeVisible (c2);
     addChildComponent (crossfadeWarning);
     addChildComponent (outputWarning);
@@ -73,6 +73,12 @@ KitView::KitView (EditorContext& c)
     tightButton.onClick = [this]
     {
         context.kit.setPadProperty (context.getSelectedPad(), state::kitIds::tightTiming, tightButton.getToggleState());
+    };
+    selfChokeButton.setTooltip (strings::tipSelfChoke);
+    selfChokeButton.onClick = [this]
+    {
+        context.kit.setPadProperty (context.getSelectedPad(), state::kitIds::selfChoke,
+                                    selfChokeButton.getToggleState());
     };
 
     // Velocity (§8).
@@ -118,6 +124,8 @@ KitView::KitView (EditorContext& c)
     attackKnob = &addKnob (strings::attack, strings::tipAttack);
     holdKnob = &addKnob (strings::hold, strings::tipHold);
     decayKnob = &addKnob (strings::decay, strings::tipDecay);
+    releaseKnob = &addKnob (strings::release, strings::tipRelease);
+    chokeTimeKnob = &addKnob (strings::chokeTime, strings::tipChokeTime);
     polyKnob = &addKnob (strings::poly, strings::tipPoly);
 
     triggerBox = &addChoice (
@@ -151,7 +159,7 @@ KitView::KitView (EditorContext& c)
     emptyTitle.setJustificationType (juce::Justification::centred);
     emptyText.setText (strings::emptyKitText, juce::dontSendNotification);
     styleCaption (emptyText, theme::textBody, juce::Justification::centredTop);
-    emptyButton.setTooltip (strings::tipOpenLibrary);
+    emptyButton.setTooltip (strings::tipImport);
     emptyButton.onClick = [this]
     {
         if (context.startImport != nullptr)
@@ -243,6 +251,14 @@ void KitView::bindPad()
     holdRange.setSkewForCentre (100.0f);
     holdKnob->setSource (kitNumber (strings::hold, state::kitIds::holdMs, holdRange, 0.0f,
                                     [] (float v) { return juce::String (juce::roundToInt (v)) + " ms"; }));
+    auto releaseRange = juce::NormalisableRange<float> (1.0f, 5000.0f);
+    releaseRange.setSkewForCentre (200.0f);
+    releaseKnob->setSource (kitNumber (strings::release, state::kitIds::releaseMs, releaseRange, 200.0f,
+                                       [] (float v) { return juce::String (juce::roundToInt (v)) + " ms"; }));
+    auto chokeRange = juce::NormalisableRange<float> (1.0f, 500.0f);
+    chokeRange.setSkewForCentre (40.0f);
+    chokeTimeKnob->setSource (kitNumber (strings::chokeTime, state::kitIds::chokeMs, chokeRange, 20.0f,
+                                         [] (float v) { return juce::String (juce::roundToInt (v)) + " ms"; }));
     polyKnob->setSource (kitNumber (strings::poly, state::kitIds::polyphony, { 1.0f, 32.0f, 1.0f }, 8.0f,
                                     [] (float v) { return juce::String (juce::roundToInt (v)); }));
 
@@ -289,6 +305,10 @@ void KitView::refreshChoices()
                                 juce::dontSendNotification);
     tightButton.setToggleState (static_cast<bool> (context.kit.getPadProperty (pad, state::kitIds::tightTiming)),
                                 juce::dontSendNotification);
+    selfChokeButton.setToggleState (static_cast<bool> (context.kit.getPadProperty (pad, state::kitIds::selfChoke)),
+                                    juce::dontSendNotification);
+    const auto sound = context.kit.getPadSound (pad);
+    alignBox->setItemEnabled (1, sound == nullptr || sound->asRecordedAvailable); // IMP-16
     crossfadeWarning.setVisible (static_cast<int> (context.kit.getPadProperty (pad, state::kitIds::crossfade)) > 0);
 }
 
@@ -366,9 +386,9 @@ void KitView::resized()
 
     for (auto* c2 : std::initializer_list<juce::Component*> { &emptyTitle, &emptyText, &emptyButton })
         c2->setVisible (kitEmpty);
-    for (auto* c2 : std::initializer_list<juce::Component*> { &padTitle, &browseButton, &mapTitle, &mapHint,
-                                                              &velocityMap, &curveEditor, &fixedButton, &blendPanel,
-                                                              &velocityTitle, &playbackTitle, &tightButton })
+    for (auto* c2 : std::initializer_list<juce::Component*> {
+             &padTitle, &browseButton, &mapTitle, &mapHint, &velocityMap, &curveEditor, &fixedButton, &blendPanel,
+             &velocityTitle, &playbackTitle, &tightButton, &selfChokeButton })
         c2->setVisible (! kitEmpty);
     for (auto& k : knobs)
         k->setVisible (! kitEmpty);
@@ -397,11 +417,12 @@ void KitView::resized()
     {
         auto p = playbackBox.reduced (10, 6);
         playbackTitle.setBounds (p.removeFromTop (16));
-        auto knobRow = p.removeFromLeft (std::min (p.getWidth() / 2, 7 * 60));
-        const auto knobWidth = knobRow.getWidth() / 7;
-        for (auto* k : { tuneKnob, fineKnob, startKnob, attackKnob, holdKnob, decayKnob, polyKnob })
-            k->setBounds (knobRow.removeFromLeft (knobWidth).reduced (2, 0));
-        p.removeFromLeft (12);
+        auto knobRow = p.removeFromLeft (std::min (p.getWidth() * 58 / 100, 9 * 54));
+        const auto knobWidth = knobRow.getWidth() / 9;
+        for (auto* k :
+             { tuneKnob, fineKnob, startKnob, attackKnob, holdKnob, decayKnob, releaseKnob, chokeTimeKnob, polyKnob })
+            k->setBounds (knobRow.removeFromLeft (knobWidth).reduced (1, 0));
+        p.removeFromLeft (8);
         outputWarning.setBounds (p.removeFromBottom (16));
         auto row1 = p.removeFromTop (38);
         const auto w3 = row1.getWidth() / 3;
@@ -412,6 +433,7 @@ void KitView::resized()
         auto row2 = p.removeFromTop (38);
         placeChoice (alignBox, row2.removeFromLeft (w3).reduced (3, 0));
         tightButton.setBounds (row2.removeFromLeft (w3).reduced (3, 0).withTrimmedTop (14).withHeight (22));
+        selfChokeButton.setBounds (row2.reduced (3, 0).withTrimmedTop (14).withHeight (22));
     }
 
     // Right: Mic Blend panel.

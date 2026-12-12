@@ -19,6 +19,8 @@ public:
 
     // `allowed` lists the actions that make sense for this instance (empty = all actions of the check).
     juce::String report (Issue issue, const juce::StringArray& allowed = {});
+    // IMP-09: "user" when the check's action came from the profile/user, "auto" when chosen automatically.
+    juce::String decidedBy (const juce::String& check) const;
 
     std::vector<Issue> issues;
 

@@ -34,6 +34,11 @@ struct SettingsData
     bool tooltips = true;
     bool resetRoundRobinOnPlay = true;
     bool keepBlendOnSwap = true; // GUI-43
+
+    // Memory management (SPEC §7.7, M7).
+    engine::StorageFormat storageFormat = engine::StorageFormat::float32; // MEM-02
+    int memoryBudgetMb = 0;                                               // 0 = auto 50 % RAM, min 1 GB (MEM-04)
+    engine::OverBudgetPolicy overBudgetPolicy = engine::OverBudgetPolicy::reduceRrThenInt16; // MEM-06
 };
 
 class Settings : public juce::ChangeBroadcaster, private juce::Timer

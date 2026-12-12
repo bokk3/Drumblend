@@ -335,12 +335,41 @@ bool setAtPath (juce::var& node, const juce::StringArray& parts, int depth, cons
         if (isLeaf)
         {
             if (! object->hasProperty (key))
-                return false;
+            {
+                // Allow Review-step per-hit correction overrides (GUI-55) to populate fields on a correction object.
+                const bool inCorrection = depth >= 2 && parts[depth - 2] == "corrections" &&
+                                          (key == "startOffset" || key == "polarity" || key == "gainDb" ||
+                                           key == "dc" || key == "check" || key == "by");
+                if (! inCorrection)
+                    return false;
+            }
             object->setProperty (key, value);
             return true;
         }
         if (! object->hasProperty (key))
-            return false;
+        {
+            // Allow creating `corrections` and `corrections.<micId>` on a hit object (GUI-55) when the hit has files
+            // for that mic.
+            if (key == "corrections" && object->hasProperty ("files"))
+            {
+                object->setProperty (key, makeObject());
+            }
+            else if (depth >= 1 && parts[depth - 1] == "corrections")
+            {
+                auto entry = makeObject();
+                obj (entry).setProperty ("startOffset", 0.0);
+                obj (entry).setProperty ("polarity", 1);
+                obj (entry).setProperty ("gainDb", 0.0);
+                obj (entry).setProperty ("dc", 0.0);
+                obj (entry).setProperty ("check", "GUI-55");
+                obj (entry).setProperty ("by", "user");
+                object->setProperty (key, entry);
+            }
+            else
+            {
+                return false;
+            }
+        }
         auto child = object->getProperty (key);
         return setAtPath (child, parts, depth + 1, value);
     }
@@ -486,9 +515,27 @@ juce::Result fromVar (const juce::var& data, SoundDefinition& sound)
     sound.interLayerStepDb = static_cast<float> (getDouble (data, "interLayerStepDb", 0.0));
     sound.asRecordedAvailable = static_cast<bool> (data.getProperty ("asRecordedAvailable", true));
 
+    bool anyExplicitRange = false;
     if (const auto* layers = data.getProperty ("layers", juce::var()).getArray())
         for (const auto& layer : *layers)
+        {
+            if (const auto* range = layer.getProperty ("velRange", juce::var()).getArray();
+                range != nullptr && range->size() == 2)
+                anyExplicitRange = true;
             sound.layers.push_back (layerFromVar (layer));
+        }
+
+    // VEL-03: fallback to equal velocity splits when no layer carries a velRange.
+    if (! anyExplicitRange && sound.layers.size() > 1)
+    {
+        const auto n = static_cast<int> (sound.layers.size());
+        for (int i = 0; i < n; ++i)
+        {
+            sound.layers[static_cast<size_t> (i)].velLo = 1 + (127 * i) / n;
+            sound.layers[static_cast<size_t> (i)].velHi =
+                i + 1 == n ? 127 : std::max (sound.layers[static_cast<size_t> (i)].velLo, (127 * (i + 1)) / n);
+        }
+    }
 
     const auto recommended = data.getProperty ("recommended", juce::var());
     sound.recommendedChokeGroup = juce::jlimit (0, 16, getInt (recommended, "chokeGroup", 0));

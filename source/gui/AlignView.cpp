@@ -22,6 +22,7 @@ AlignView::AlignView (EditorContext& c)
     : context (c)
 {
     setTitle (strings::viewAlign);
+    setTooltip (strings::tipWaveform);
     setFocusContainerType (FocusContainerType::keyboardFocusContainer);
 
     juce::StringArray padNames;
@@ -224,7 +225,7 @@ void AlignView::reload()
                     continue;
                 float v = 0.0f;
                 for (int ch = 0; ch < channels; ++ch)
-                    v += audio.channel (ch)[index];
+                    v += audio.sample (ch, index);
                 t.samples[static_cast<size_t> (i)] = gain * v / static_cast<float> (std::max (1, channels));
             }
         }
@@ -354,9 +355,13 @@ void AlignView::updateDerived()
                                           juce::String (smartGainDb, 1) + " dB"
                                     : juce::String(),
                         juce::dontSendNotification);
-    confidenceLabel.setText (confidenceText.isNotEmpty() ? strings::lowConfidence + confidenceText
-                                                         : juce::String (strings::lowConfidenceNone),
-                             juce::dontSendNotification);
+    juce::String statusNote = confidenceText.isNotEmpty() ? strings::lowConfidence + confidenceText
+                                                          : juce::String (strings::lowConfidenceNone);
+    if (! sound->asRecordedAvailable)
+        statusNote = juce::String (strings::asRecordedUnavailable) +
+                     (confidenceText.isNotEmpty() ? juce::String ("  |  ") + strings::lowConfidence + confidenceText
+                                                  : juce::String());
+    confidenceLabel.setText (statusNote, juce::dontSendNotification);
     repaint();
 }
 
@@ -391,10 +396,15 @@ void AlignView::refreshControls()
     libraryButton.setToggleState (mode == "library", juce::dontSendNotification);
     customButton.setToggleState (mode == "custom", juce::dontSendNotification);
     const auto enabled = sound != nullptr;
-    for (juce::Component* comp : std::initializer_list<juce::Component*> {
-             &autoAlignButton, &resetButton, &playSumButton, &playRefButton, &playAButton, &playBButton,
-             &asRecordedButton, &libraryButton, &customButton })
+    const auto asRecordedOk = enabled && sound->asRecordedAvailable; // IMP-16
+    for (juce::Component* comp :
+         std::initializer_list<juce::Component*> { &autoAlignButton, &resetButton, &playSumButton, &playRefButton,
+                                                   &playAButton, &libraryButton, &customButton })
         comp->setEnabled (enabled && ! aligning);
+    asRecordedButton.setEnabled (asRecordedOk && ! aligning);
+    playBButton.setEnabled (asRecordedOk && ! aligning);
+    asRecordedButton.setTooltip (asRecordedOk || ! enabled ? strings::tipAlignMode : strings::asRecordedUnavailable);
+    playBButton.setTooltip (asRecordedOk || ! enabled ? strings::tipAb : strings::asRecordedUnavailable);
     autoAlignButton.setButtonText (aligning ? strings::aligning : strings::autoAlign);
 }
 

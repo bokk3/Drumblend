@@ -2,6 +2,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "TestSupport.h"
+#include "import/ImportPlan.h"
+#include "import/ImportProfile.h"
 #include "import/LayerSetup.h"
 #include "import/MicSetup.h"
 #include "import/PatternDetector.h"
@@ -205,4 +207,117 @@ TEST_CASE ("Naming auto-detection on common schemes (GUI-58)", "[import][detect]
         CHECK (parsed->mic == scheme.expectMic);
         CHECK (parsed->layer.endsWith (scheme.expectLayer));
     }
+}
+
+TEST_CASE ("Layer overrides, folder source, clustering boundaries and templates (LAY-01, LAY-03, LAY-04, LAY-07)",
+           "[import][layers]")
+{
+    // Built-in templates exist and cover standard drum workflows (LAY-07).
+    const auto templates = LayerSetup::builtInTemplates();
+    REQUIRE (templates.size() >= 3);
+    CHECK (templates.front().name.isNotEmpty());
+
+    // Boundary clustering and default boundaries.
+    const std::vector<float> vals { -36.0f, -35.0f, -24.0f, -23.0f, -12.0f, -11.0f };
+    const auto autoBounds = defaultClusterBoundaries (vals, 3);
+    REQUIRE (autoBounds.size() == 2);
+    CHECK (autoBounds[0] < autoBounds[1]);
+    const auto clustered = clusterByBoundaries (vals, autoBounds);
+    REQUIRE (clustered.size() == vals.size());
+    CHECK (clustered[0] == 0);
+    CHECK (clustered[1] == 0);
+    CHECK (clustered[2] == 1);
+    CHECK (clustered[3] == 1);
+    CHECK (clustered[4] == 2);
+    CHECK (clustered[5] == 2);
+
+    // ImportProfile JSON round-trip preserves LayerSource::folder, per-sound overrides and templates.
+    ImportProfile profile;
+    profile.libraryName = "LayerTest";
+    profile.pattern = "{category}/{sound}/{sound}_{mic}_{rr}";
+    profile.layerSetup.source = LayerSource::folder;
+    SoundLayerOverride ov;
+    ov.source = LayerSource::loudness;
+    ov.clusterCount = 3;
+    ov.loudnessBoundaries = { -28.5f, -16.5f };
+    ov.rangeStrategy = RangeStrategy::custom;
+    ov.customRanges = { { 1, 40 }, { 41, 90 }, { 91, 127 } };
+    ov.layerNames = { "Ghost", "Main", "Rimshot" };
+    ov.hitLayerOverride["Snare/a.wav"] = 2;
+    ov.excludedHits.push_back ("Snare/bad.wav");
+    ov.orderByLoudness = true;
+    profile.layerSetup.soundOverrides["Snare"] = ov;
+    profile.layerSetup.templates.push_back (templates.front());
+
+    ImportProfile loaded;
+    REQUIRE (fromVar (toVar (profile), loaded).wasOk());
+    CHECK (loaded.layerSetup.source == LayerSource::folder);
+    REQUIRE (loaded.layerSetup.soundOverrides.count ("Snare") == 1);
+    const auto& lov = loaded.layerSetup.soundOverrides.at ("Snare");
+    REQUIRE (lov.source.has_value());
+    CHECK (*lov.source == LayerSource::loudness);
+    CHECK (lov.clusterCount == 3);
+    REQUIRE (lov.loudnessBoundaries.size() == 2);
+    CHECK (lov.loudnessBoundaries[0] == Catch::Approx (-28.5f));
+    CHECK (lov.loudnessBoundaries[1] == Catch::Approx (-16.5f));
+    REQUIRE (lov.rangeStrategy.has_value());
+    CHECK (*lov.rangeStrategy == RangeStrategy::custom);
+    CHECK (lov.customRanges == ov.customRanges);
+    CHECK (lov.layerNames == ov.layerNames);
+    CHECK (lov.hitLayerOverride.at ("Snare/a.wav") == 2);
+    CHECK (std::find (lov.excludedHits.begin(), lov.excludedHits.end(), juce::String ("Snare/bad.wav")) !=
+           lov.excludedHits.end());
+    CHECK (lov.orderByLoudness);
+    REQUIRE (loaded.layerSetup.templates.size() == 1);
+    CHECK (loaded.layerSetup.templates.front().name == templates.front().name);
+
+    // LayerSource::folder builds layers from sub-folders without a {layer} token (LAY-01).
+    std::vector<SourceFile> files;
+    auto addFile = [&] (const juce::String& rel)
+    {
+        SourceFile f;
+        f.relativePath = rel;
+        f.relativeStem = rel.upToLastOccurrenceOf (".", false, false);
+        f.file = juce::File ("/tmp/" + rel);
+        files.push_back (f);
+    };
+    addFile ("Snare/soft/Snare_c414_01.wav");
+    addFile ("Snare/soft/Snare_c414_02.wav");
+    addFile ("Snare/hard/Snare_c414_01.wav");
+    addFile ("Snare/hard/Snare_c414_02.wav");
+
+    TokenPattern folderPat;
+    REQUIRE (TokenPattern::compile ("{sound}/*/{sound}_{mic}_{rr}", false, folderPat).wasOk());
+    MicSetup micSetup;
+    MicConfig slot;
+    slot.id = "c414";
+    slot.name = "C414";
+    slot.shortName = "C414";
+    slot.tokens = { "c414" };
+    micSetup.mics.push_back (slot);
+
+    LayerSetup folderLayers;
+    folderLayers.source = LayerSource::folder;
+    ImportPlan plan;
+    REQUIRE (buildPlan (files, folderPat, micSetup, folderLayers, plan).wasOk());
+    REQUIRE (plan.sounds.size() == 1);
+    CHECK (plan.sounds[0].layers.size() == 2);
+
+    // applyLayerOverrides: exclude a hit, rename layers, move a hit and order by loudness (LAY-03).
+    std::vector<float> hitLufs { -12.0f, -11.0f, -30.0f, -29.0f }; // first layer louder than second!
+    SoundLayerOverride edit;
+    edit.excludedHits.push_back (plan.hits[0].key);
+    edit.orderByLoudness = true;
+    edit.layerNames = { "Soft", "Loud" };
+    folderLayers.soundOverrides[plan.sounds[0].id] = edit;
+    applyLayerOverrides (plan, hitLufs, folderLayers);
+
+    CHECK (plan.hits[0].excluded);
+    CHECK (plan.hits[0].excludedCheck == "LAY-03");
+    REQUIRE (plan.sounds[0].layers.size() == 2);
+    CHECK (plan.sounds[0].layers[0].name == "Soft");
+    CHECK (plan.sounds[0].layers[1].name == "Loud");
+    // Ordered softest first: the 2 soft hits (-30, -29) are in layer 0, remaining 1 loud hit (-11) in layer 1.
+    CHECK (plan.sounds[0].layers[0].hits.size() == 2);
+    CHECK (plan.sounds[0].layers[1].hits.size() == 1);
 }

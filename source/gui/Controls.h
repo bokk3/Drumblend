@@ -87,6 +87,7 @@ public:
         std::function<void()> begin, end;
         float wheelStep = 0.0f;
         bool bipolar = false;
+        int parameterIndex = -1; // automatable parameter behind this control (MIDI learn, ENG-23)
     };
     explicit FunctionSource (Spec s)
         : spec (std::move (s))
@@ -122,6 +123,7 @@ public:
     }
     float getWheelStep() const override { return spec.wheelStep; }
     bool isBipolar() const override { return spec.bipolar; }
+    int getParameterIndex() const override { return spec.parameterIndex; }
 
 private:
     Spec spec;

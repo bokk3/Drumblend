@@ -45,6 +45,7 @@ private:
 
     juce::Label patternCaption, patternError, countLabel;
     juce::TextEditor patternEditor;
+    juce::ToggleButton regexButton { strings::regexMode };
     std::vector<std::unique_ptr<juce::TextButton>> tokenButtons;
     juce::TextButton assignButton { strings::assignSelected }, clearButton { strings::clearAssignment };
     juce::TableListBox table { "files", nullptr };
@@ -64,7 +65,9 @@ public:
 private:
     void rebuild();
     void setTarget (const juce::String& token, int choice);
+    void pairTokens (const juce::String& leftToken, const juce::String& rightToken);
     void mapToLibrary (int index);
+    int channelsForMic (const importer::MicConfig& mic) const;
     juce::Label tokensTitle, micsTitle, referenceLabel, existingCaption;
     juce::ComboBox existingBox;
     juce::TextButton suggestButton { strings::resuggestMics };
@@ -72,26 +75,61 @@ private:
     juce::Component tokenHolder, micHolder;
     std::vector<std::unique_ptr<juce::Component>> tokenRows, micRows;
     std::vector<library::RegistryEntry> libraries;
+    std::vector<library::MicDefinition> mappedLibraryMics;
 };
 
 class LayersPage final : public WizardPage, private juce::ListBoxModel
 {
 public:
     explicit LayersPage (ImportWizard& w);
+    void entered() override;
     void refresh() override;
     juce::String summary() const override;
     void resized() override;
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
 
 private:
     int getNumRows() override;
     void paintListBoxItem (int row, juce::Graphics&, int width, int height, bool selected) override;
+    void selectedRowsChanged (int lastRowSelected) override;
     void applyEdits();
-    juce::Label sourceCaption, wordsCaption, clustersCaption, rangesCaption, takesCaption, planInfo;
-    juce::ComboBox sourceBox, rangesBox;
+    void syncControlsToSelection();
+    void rebuildSoundAndTemplateBoxes();
+    void mergeSelectedLayer();
+    void splitSelectedLayer();
+    void renameSelectedLayer();
+    void toggleExcludeSelectedHit();
+    void moveSelectedHit();
+    void reorderSelectedByLoudness();
+    void applySelectedTemplate();
+    void saveCurrentTemplate();
+    const importer::PlanSound* selectedSound() const;
+    importer::SoundLayerOverride& soundOverride (const juce::String& soundId);
+    std::vector<std::pair<int, int>> currentRanges (const importer::PlanSound& sound) const;
+    std::vector<float> currentBoundaries (const importer::PlanSound& sound) const;
+    juce::Rectangle<int> scatterArea() const;
+    juce::Rectangle<int> rangeBarArea() const;
+
+    juce::Label soundCaption, scopeCaption, sourceCaption, rangesCaption, templateCaption, wordsCaption,
+        clustersCaption, takesCaption, planInfo;
+    juce::ComboBox soundBox, scopeBox, sourceBox, rangesBox, templateBox;
     juce::TextEditor wordsEditor, clustersEditor, takesEditor;
-    juce::ListBox list { "sounds", nullptr };
+    juce::TextButton saveTemplateButton { strings::saveTemplate }, mergeButton { strings::mergeLayers },
+        splitButton { strings::splitLayer }, renameButton { strings::renameLayer },
+        orderButton { strings::orderByLoudness }, excludeHitButton { strings::excludeHit },
+        moveHitButton { strings::moveHit };
+    juce::ListBox list { "layers", nullptr };
     importer::ImportPlan plan;
+    std::vector<float> hitLoudness;
+    std::vector<importer::LayerTemplate> availableTemplates;
     juce::String planError;
+    juce::String selectedSoundId;
+    juce::String selectedHitKey;
+    int dragBoundary = -1;
+    int dragRangeBoundary = -1;
 };
 
 class ValidatePage final : public WizardPage, private juce::ListBoxModel
@@ -107,7 +145,8 @@ public:
 private:
     struct Group
     {
-        juce::String check;
+        juce::String key;   // check id (by check) or sound name (by sound)
+        juce::String check; // check id when grouped by check (or first check when by sound)
         std::vector<const importer::Issue*> issues;
         bool blocking = false;
         bool error = false;
@@ -116,6 +155,7 @@ private:
     void paintListBoxItem (int row, juce::Graphics&, int width, int height, bool selected) override;
     void selectedRowsChanged (int lastRowSelected) override;
     void showGroup();
+    void openSoundForIssue (const importer::Issue* issue);
     void analyseAgain();
 
     struct InstanceModel final : juce::ListBoxModel
@@ -126,6 +166,7 @@ private:
         }
         int getNumRows() override;
         void paintListBoxItem (int row, juce::Graphics&, int width, int height, bool selected) override;
+        void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override;
         ValidatePage& page;
     };
 
@@ -136,7 +177,10 @@ private:
     juce::ComboBox actionBox;
     juce::StringArray actions;
     juce::TextButton againButton { strings::runAgain }, recommendedButton { strings::applyRecommended },
-        showSoundButton { strings::showSound };
+        showSoundButton { strings::showSound }, groupByButton { strings::groupBySound },
+        detailsButton { strings::techDetails };
+    bool groupBySound = false;
+    bool showDetails = false;
 };
 
 class AnalysePage final : public WizardPage, private juce::ListBoxModel
@@ -172,11 +216,15 @@ private:
     const library::SoundDefinition* current() const;
     void load(); // the selected sound with the overrides, in the background
     void rebuildMics();
+    void refreshHitCorrection();
     juce::Rectangle<int> waveArea() const;
 
     juce::ListBox list { "sounds", nullptr };
-    juce::Label soundTitle, soundInfo;
-    juce::ComboBox layerBox, takeBox;
+    juce::Label matrixHeader, soundTitle, soundInfo, hitCorrLabel;
+    juce::ComboBox layerBox, takeBox, hitCorrMicBox;
+    ValueControl hitCorrOffset { ValueControl::Style::bar }, hitCorrGain { ValueControl::Style::bar },
+        hitCorrDc { ValueControl::Style::bar };
+    juce::TextButton hitCorrPolarity { strings::polarityShort };
     juce::TextButton playButton { strings::playHit }, resetButton { strings::resetSound };
     std::vector<std::unique_ptr<juce::Component>> micRows;
     engine::SoundData::Ptr loaded;

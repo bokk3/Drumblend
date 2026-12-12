@@ -21,6 +21,7 @@
 #include <stdexcept>
 
 #include "EngineRig.h"
+#include "Fixture.h"
 
 using namespace drumblend;
 using namespace drumblend::enginetest;
@@ -352,13 +353,12 @@ TEST_CASE ("Sinc interpolation is accurate at any speed (ENG-09)", "[engine][int
     constexpr double sourceRate = 48000.0;
     constexpr int length = 48000;
     MicAudio mic;
-    mic.audio.setSize (1, length + 2 * samplePadding);
-    mic.audio.clear();
+    juce::AudioBuffer<float> buf (1, length + 2 * samplePadding);
+    buf.clear();
     for (int i = 0; i < length; ++i)
-        mic.audio.setSample (0, i + samplePadding,
-                             static_cast<float> (std::sin (2.0 * std::numbers::pi * 1000.0 * i / sourceRate)));
-    mic.length = length;
-    mic.present = true;
+        buf.setSample (0, i + samplePadding,
+                       static_cast<float> (std::sin (2.0 * std::numbers::pi * 1000.0 * i / sourceRate)));
+    mic.encodeFromPadded (buf, length, StorageFormat::float32);
 
     for (const auto quality : { InterpolationQuality::standard, InterpolationQuality::high, InterpolationQuality::ultra,
                                 InterpolationQuality::eco })
@@ -436,6 +436,140 @@ TEST_CASE ("Kit state round-trips through the plug-in state", "[engine][state]")
 
     const auto out = b.render (4000, { { 0, noteOn (39, 127) } }); // pad 4 = note 39
     CHECK (maxAbs (out, 0, 4000) > 0.01f);
+}
+
+TEST_CASE ("T-SR-1: sample rate sweep onset accuracy and +12 st High quality aliasing", "[engine][interpolation][sr]")
+{
+    using namespace engine;
+    SincTable::prepareAll();
+
+    // 1. Onset accuracy < 0.1 source sample across 44.1 / 48 / 88.2 / 96 / 192 kHz.
+    constexpr double sourceRate = 48000.0;
+    constexpr int pulseLen = 4096;
+    constexpr double pulseCentre = 1000.0;
+    MicAudio pulse;
+    juce::AudioBuffer<float> pulseBuf (1, pulseLen + 2 * samplePadding);
+    pulseBuf.clear();
+    for (int i = 0; i < pulseLen; ++i)
+    {
+        const auto x = static_cast<double> (i) - pulseCentre;
+        const auto arg = std::numbers::pi * 0.7 * x; // band-limited to 0.35 * fs
+        const auto sinc = std::abs (arg) < 1.0e-12 ? 1.0 : std::sin (arg) / arg;
+        const auto win = std::abs (x) < 128.0 ? 0.5 * (1.0 + std::cos (std::numbers::pi * x / 128.0)) : 0.0;
+        pulseBuf.setSample (0, i + samplePadding, static_cast<float> (sinc * win));
+    }
+    pulse.encodeFromPadded (pulseBuf, pulseLen, StorageFormat::float32);
+
+    for (const auto hostRate : { 44100.0, 48000.0, 88200.0, 96000.0, 192000.0 })
+    {
+        const auto increment = sourceRate / hostRate;
+        const auto outLen = static_cast<int> (std::ceil (2200.0 / increment));
+        std::vector<float> gain (static_cast<size_t> (outLen), 1.0f), left (static_cast<size_t> (outLen), 0.0f);
+        renderMic (pulse, 0.0, 0, increment, outLen, gain.data(), left.data(), nullptr, InterpolationQuality::high,
+                   false);
+
+        int peakIdx = 1;
+        for (int i = 2; i + 1 < outLen; ++i)
+            if (left[static_cast<size_t> (i)] > left[static_cast<size_t> (peakIdx)])
+                peakIdx = i;
+        const double ym = left[static_cast<size_t> (peakIdx - 1)];
+        const double y0 = left[static_cast<size_t> (peakIdx)];
+        const double yp = left[static_cast<size_t> (peakIdx + 1)];
+        const double denom = (ym - 2.0 * y0 + yp);
+        const double delta = std::abs (denom) > 1.0e-12 ? 0.5 * (ym - yp) / denom : 0.0;
+        const double measuredSrc = (static_cast<double> (peakIdx) + delta) * increment;
+        INFO ("hostRate " << hostRate << " measured " << measuredSrc << " expected " << pulseCentre);
+        CHECK (std::abs (measuredSrc - pulseCentre) < 0.1);
+    }
+
+    // 2. Pitch +12 st (increment = 2.0) with High quality: signal above fs/4 must not alias above -90 dBFS.
+    constexpr int toneLen = 16384;
+    MicAudio tone;
+    juce::AudioBuffer<float> toneBuf (1, toneLen + 2 * samplePadding);
+    toneBuf.clear();
+    // 16 kHz at 48 kHz -> 32 kHz at +12 st (well above Nyquist = 24 kHz); stopband must attenuate below -90 dBFS.
+    for (int i = 0; i < toneLen; ++i)
+        toneBuf.setSample (0, i + samplePadding,
+                           static_cast<float> (std::sin (2.0 * std::numbers::pi * 16000.0 * i / sourceRate)));
+    tone.encodeFromPadded (toneBuf, toneLen, StorageFormat::float32);
+
+    constexpr int n = 4096;
+    std::vector<float> gain (n, 1.0f), out (n, 0.0f);
+    renderMic (tone, 512.0, 0, 2.0, n, gain.data(), out.data(), nullptr, InterpolationQuality::high, false);
+    float peak = 0.0f;
+    for (int i = 128; i < n - 128; ++i)
+        peak = std::max (peak, std::abs (out[static_cast<size_t> (i)]));
+    const auto aliasDb = juce::Decibels::gainToDecibels (peak, -160.0f);
+    INFO ("+12 st High quality aliasing peak " << aliasDb << " dBFS");
+    CHECK (aliasDb < -90.0f);
+}
+
+TEST_CASE ("ENG-07: early-ending mic stream gets a 64-sample safety fade", "[engine]")
+{
+    TempFolder temp;
+    juce::AudioBuffer<float> longMic (1, 1000), shortMic (1, 300);
+    for (int i = 0; i < longMic.getNumSamples(); ++i)
+        longMic.setSample (0, i, 0.5f);
+    for (int i = 0; i < shortMic.getNumSamples(); ++i)
+        shortMic.setSample (0, i, 0.5f);
+
+    writeFixture (temp / "lib", 48000.0, { { "long" }, { "short" } }, { { { longMic, shortMic }, 0 } });
+
+    library::LibraryDefinition lib;
+    library::SoundDefinition def;
+    REQUIRE (library::manifest::readFile (temp / "lib/library.json", lib).wasOk());
+    REQUIRE (library::manifest::readFile (temp / "lib/Test/Fixture/sound.json", def).wasOk());
+
+    juce::AudioFormatManager formats;
+    importer::registerImportFormats (formats);
+    engine::SoundData::Ptr sound;
+    REQUIRE (engine::loadSound (temp / "lib", lib, def, formats, sound).wasOk());
+
+    const auto& hit = sound->layers[0].rr[0];
+    // Long mic ends at hit length: left untouched.
+    CHECK (hit.mics[0].sample (0, 999) == Catch::Approx (0.5f));
+    // Short mic ended early above -80 dBFS: faded linearly to 0 over its last 64 samples.
+    CHECK (hit.mics[1].sample (0, 200) == Catch::Approx (0.5f));
+    CHECK (hit.mics[1].sample (0, 299) == Catch::Approx (0.0f).margin (1e-5));
+    CHECK (std::abs (hit.mics[1].sample (0, 299) - hit.mics[1].sample (0, 298)) < 0.02f);
+}
+
+TEST_CASE ("ENG-15 and ENG-16: recommended polyphony and pad-level global voice stealing", "[engine][kit]")
+{
+    TempFolder temp;
+    juce::AudioBuffer<float> tone (1, 8000);
+    for (int i = 0; i < tone.getNumSamples(); ++i)
+        tone.setSample (0, i, static_cast<float> (0.5 * std::sin (2.0 * std::numbers::pi * 400.0 * i / 48000.0)));
+    writeFixture (temp / "lib", 48000.0, { { "a" } }, { { { tone }, 0 } });
+
+    // Patch recommendedPolyphony = 3 into sound.json.
+    library::SoundDefinition def;
+    REQUIRE (library::manifest::readFile (temp / "lib/Test/Fixture/sound.json", def).wasOk());
+    def.recommendedPolyphony = 3;
+    REQUIRE (library::manifest::writeJsonFile (temp / "lib/Test/Fixture/sound.json", library::manifest::toVar (def))
+                 .wasOk());
+
+    Rig rig;
+    rig.put (0, temp / "lib", "Fixture");
+    CHECK (static_cast<int> (rig.processor.getKit().getPadProperty (0, state::kitIds::polyphony)) == 3);
+
+    // ENG-16: global voice stealing considers pad level (quiet pad stolen before loud pad).
+    rig.enableBus (1, true);
+    rig.processor.getEngine().prepare (48000.0, 512, 2);
+    rig.put (1, temp / "lib", "Fixture");
+    rig.set (params::padId (0, params::pad::level), 0.0f);
+    rig.set (params::padId (1, params::pad::level), -24.0f);
+    rig.padProperty (0, state::kitIds::output, 0);
+    rig.padProperty (1, state::kitIds::output, 1);
+    rig.padProperty (0, state::kitIds::polyphony, 4);
+    rig.padProperty (1, state::kitIds::polyphony, 4);
+
+    // Trigger pad 0 (loud), then pad 1 (quiet), then pad 0 again -> voice limit 2 must steal pad 1 (quiet).
+    const auto out =
+        rig.renderAll (2000, { { 0, noteOn (36, 127) }, { 100, noteOn (37, 127) }, { 200, noteOn (36, 127) } });
+    // After the 5 ms steal fade (240 samples), Aux 2 (channel 2) must be silent while Main (channel 0) keeps ringing.
+    CHECK (out.getMagnitude (2, 600, 1200) < 1e-4f);
+    CHECK (out.getMagnitude (0, 600, 1200) > 0.2f);
 }
 
 TEST_CASE ("Benchmark: CPU load of 32 voices x 3 mics (SPEC 15.2)", "[.benchmark]")

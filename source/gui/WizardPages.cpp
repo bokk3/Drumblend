@@ -267,10 +267,29 @@ MapPage::MapPage (ImportWizard& w)
         juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 14.0f, juce::Font::plain)));
     patternEditor.onTextChange = [this]
     {
-        const auto r = session.setPattern (patternEditor.getText().trim());
+        const auto text = patternEditor.getText().trim();
+        regexButton.setToggleState (text.startsWithIgnoreCase ("re:"), juce::dontSendNotification);
+        const auto r = session.setPattern (text);
         patternError.setText (r.failed() ? r.getErrorMessage() : juce::String(), juce::dontSendNotification);
         refresh();
         wizard.updateButtons();
+    };
+    regexButton.setToggleState (session.profile.pattern.trim().startsWithIgnoreCase ("re:"),
+                                juce::dontSendNotification);
+    regexButton.setTooltip (strings::tipRegexMode);
+    regexButton.onClick = [this]
+    {
+        auto text = patternEditor.getText().trim();
+        if (regexButton.getToggleState())
+        {
+            if (! text.startsWithIgnoreCase ("re:"))
+                text = "re:" + text;
+        }
+        else if (text.startsWithIgnoreCase ("re:"))
+        {
+            text = text.substring (3);
+        }
+        patternEditor.setText (text, true);
     };
     for (const auto* token : { "{sound}", "{mic}", "{layer}", "{rr}", "{category}", "{ignore}", "*" })
     {
@@ -305,8 +324,9 @@ MapPage::MapPage (ImportWizard& w)
     table.setRowHeight (20);
     table.setMultipleSelectionEnabled (true);
     table.setTitle (strings::stepMap);
-    for (juce::Component* c : std::initializer_list<juce::Component*> {
-             &patternCaption, &patternError, &countLabel, &patternEditor, &assignButton, &clearButton, &table })
+    for (juce::Component* c :
+         std::initializer_list<juce::Component*> { &patternCaption, &patternError, &countLabel, &patternEditor,
+                                                   &regexButton, &assignButton, &clearButton, &table })
         addAndMakeVisible (c);
     refresh();
 }
@@ -424,6 +444,8 @@ void MapPage::resized()
     auto area = getLocalBounds();
     auto row = area.removeFromTop (28);
     patternCaption.setBounds (row.removeFromLeft (70));
+    regexButton.setBounds (row.removeFromRight (74));
+    row.removeFromRight (6);
     patternEditor.setBounds (row);
     area.removeFromTop (6);
     auto tokens = area.removeFromTop (24);
@@ -446,15 +468,19 @@ void MapPage::resized()
 // 3. Mics (GUI-52, MIC-01..10)
 namespace
 {
-class TokenRow final : public juce::Component
+class TokenRow final : public juce::Component, public juce::DragAndDropTarget
 {
 public:
-    TokenRow (const juce::String& t, int count, const importer::MicSetup& setup, std::function<void (int)> onChoice)
+    TokenRow (const juce::String& t, int count, const importer::MicSetup& setup,
+              const std::vector<library::MicDefinition>& mappedMics, std::function<void (int)> onChoice,
+              std::function<void (const juce::String&, const juce::String&)> onPair)
         : token (t)
+        , onPairDrop (std::move (onPair))
     {
         label.setText (t + "   " + juce::String (count) + " files", juce::dontSendNotification);
         styleCaption (label, theme::textBody);
         label.setColour (juce::Label::textColourId, theme::textPrimary);
+        label.setInterceptsMouseClicks (false, false);
         box.setTooltip (strings::tipTokenTarget);
         box.setTitle (t);
         int selected = 0;
@@ -474,6 +500,19 @@ public:
             if (mic.rightToken.equalsIgnoreCase (t))
                 selected = base + 2;
         }
+        // MIC-09: allow mapping any token onto a mic ID of the selected existing library.
+        bool addedLibraryHeader = false;
+        for (size_t i = 0; i < mappedMics.size(); ++i)
+        {
+            if (setup.find (mappedMics[i].id) != nullptr)
+                continue;
+            if (! addedLibraryHeader)
+            {
+                box.addSeparator();
+                addedLibraryHeader = true;
+            }
+            box.addItem ("-> " + mappedMics[i].id + " (" + mappedMics[i].name + ")", 2000 + static_cast<int> (i));
+        }
         box.addSeparator();
         box.addItem (strings::newMic, 1000);
         box.addItem (strings::excluded, 1001);
@@ -485,6 +524,48 @@ public:
         addAndMakeVisible (label);
         addAndMakeVisible (box);
     }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (e.getDistanceFromDragStart() < 4)
+            return;
+        if (auto* container = juce::DragAndDropContainer::findParentDragContainerFor (this))
+            container->startDragging ("mic-token:" + token, this);
+    }
+
+    bool isInterestedInDragSource (const SourceDetails& details) override
+    {
+        const auto s = details.description.toString();
+        return s.startsWith ("mic-token:") && ! s.substring (10).equalsIgnoreCase (token);
+    }
+    void itemDragEnter (const SourceDetails&) override
+    {
+        dropHighlight = true;
+        repaint();
+    }
+    void itemDragExit (const SourceDetails&) override
+    {
+        dropHighlight = false;
+        repaint();
+    }
+    void itemDropped (const SourceDetails& details) override
+    {
+        dropHighlight = false;
+        repaint();
+        const auto other = details.description.toString().substring (10);
+        if (onPairDrop != nullptr && other.isNotEmpty() && ! other.equalsIgnoreCase (token))
+            onPairDrop (other, token); // GUI-52 / MIC-04: drop token onto token -> stereo pair
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        if (dropHighlight)
+        {
+            g.setColour (theme::accent.withAlpha (0.2f));
+            g.fillRoundedRectangle (getLocalBounds().toFloat(), 4.0f);
+        }
+    }
+
     void resized() override
     {
         auto r = getLocalBounds().reduced (0, 2);
@@ -494,17 +575,22 @@ public:
     const juce::String token;
 
 private:
+    std::function<void (const juce::String&, const juce::String&)> onPairDrop;
+    bool dropHighlight = false;
     juce::Label label;
     juce::ComboBox box;
 };
 
-class MicRow final : public juce::Component
+class MicRow final : public juce::Component, public juce::DragAndDropTarget
 {
 public:
-    MicRow (importer::ImportSession& s, size_t i, std::function<void()> changed)
+    MicRow (importer::ImportSession& s, size_t i, int numChannels, std::function<void()> changed,
+            std::function<void (const juce::String&, int)> onTokenDrop)
         : session (s)
         , index (i)
+        , channels (numChannels)
         , onChanged (std::move (changed))
+        , onDropAlias (std::move (onTokenDrop))
         , weight (ValueControl::Style::bar)
     {
         auto& mic = this->mic();
@@ -585,13 +671,44 @@ public:
 
     importer::MicConfig& mic() { return session.profile.micSetup.mics[index]; }
 
+    bool isInterestedInDragSource (const SourceDetails& details) override
+    {
+        return details.description.toString().startsWith ("mic-token:");
+    }
+    void itemDragEnter (const SourceDetails&) override
+    {
+        dropHighlight = true;
+        repaint();
+    }
+    void itemDragExit (const SourceDetails&) override
+    {
+        dropHighlight = false;
+        repaint();
+    }
+    void itemDropped (const SourceDetails& details) override
+    {
+        dropHighlight = false;
+        repaint();
+        const auto token = details.description.toString().substring (10);
+        if (onDropAlias != nullptr && token.isNotEmpty())
+            onDropAlias (token, static_cast<int> (index) * 3 + 1); // GUI-52 / MIC-03: drop token -> alias
+    }
+
     void paint (juce::Graphics& g) override
     {
+        if (dropHighlight)
+        {
+            g.setColour (theme::accent.withAlpha (0.18f));
+            g.fillRoundedRectangle (getLocalBounds().toFloat(), 4.0f);
+        }
         g.setColour (theme::textSecondary);
         g.setFont (theme::font (theme::textSmall));
         auto tokens = mic().tokens.joinIntoString (", ");
         if (mic().isSplitStereo())
-            tokens << (tokens.isNotEmpty() ? ", " : "") << mic().leftToken << " + " << mic().rightToken << " (stereo)";
+            tokens << (tokens.isNotEmpty() ? ", " : "") << mic().leftToken << " + " << mic().rightToken
+                   << " (stereo pair)";
+        else
+            tokens << (tokens.isNotEmpty() ? "  " : "") << (channels > 1 ? "(stereo)" : "(mono)");
         g.drawText (tokens, getLocalBounds().removeFromBottom (14).withTrimmedLeft (54),
                     juce::Justification::centredLeft, true);
     }
@@ -620,7 +737,10 @@ public:
 private:
     importer::ImportSession& session;
     const size_t index;
+    int channels = 1;
+    bool dropHighlight = false;
     std::function<void()> onChanged;
+    std::function<void (const juce::String&, int)> onDropAlias;
     juce::ToggleButton include;
     juce::TextButton colourButton, referenceButton, upButton { "^" };
     juce::TextEditor idEditor, nameEditor, shortEditor;
@@ -661,30 +781,46 @@ MicsPage::MicsPage (ImportWizard& w)
     rebuild();
 }
 
+int MicsPage::channelsForMic (const importer::MicConfig& mic) const
+{
+    if (mic.isSplitStereo())
+        return 2;
+    const auto& files = session.getFiles();
+    for (const auto& mapped : session.mapping())
+        if (mapped.parsed.has_value() && mic.tokens.contains (mapped.parsed->mic, true))
+            if (const auto ch = files[static_cast<size_t> (mapped.file)].header.channels; ch > 0)
+                return ch;
+    return 1;
+}
+
 void MicsPage::rebuild()
 {
     tokenRows.clear();
     micRows.clear();
     for (const auto& candidate : session.micCandidates())
     {
-        auto row = std::make_unique<TokenRow> (candidate.token, candidate.fileCount, session.profile.micSetup,
-                                               [this, t = candidate.token] (int choice) { setTarget (t, choice); });
+        auto row = std::make_unique<TokenRow> (
+            candidate.token, candidate.fileCount, session.profile.micSetup, mappedLibraryMics,
+            [this, t = candidate.token] (int choice) { setTarget (t, choice); },
+            [this] (const juce::String& l, const juce::String& r) { pairTokens (l, r); });
         tokenHolder.addAndMakeVisible (*row);
         tokenRows.push_back (std::move (row));
     }
     for (size_t i = 0; i < session.profile.micSetup.mics.size(); ++i)
         if (session.profile.micSetup.mics[i].include)
         {
-            auto row = std::make_unique<MicRow> (session, i,
-                                                 [this]
-                                                 {
-                                                     juce::MessageManager::callAsync (
-                                                         [safe = juce::Component::SafePointer<MicsPage> (this)]
-                                                         {
-                                                             if (safe != nullptr)
-                                                                 safe->rebuild();
-                                                         });
-                                                 });
+            auto row = std::make_unique<MicRow> (
+                session, i, channelsForMic (session.profile.micSetup.mics[i]),
+                [this]
+                {
+                    juce::MessageManager::callAsync (
+                        [safe = juce::Component::SafePointer<MicsPage> (this)]
+                        {
+                            if (safe != nullptr)
+                                safe->rebuild();
+                        });
+                },
+                [this] (const juce::String& t, int choice) { setTarget (t, choice); });
             micHolder.addAndMakeVisible (*row);
             micRows.push_back (std::move (row));
         }
@@ -694,6 +830,36 @@ void MicsPage::rebuild()
                             juce::dontSendNotification);
     resized();
     wizard.updateButtons();
+}
+
+void MicsPage::pairTokens (const juce::String& leftToken, const juce::String& rightToken)
+{
+    auto& mics = session.profile.micSetup.mics;
+    for (auto& m : mics)
+    {
+        m.tokens.removeString (leftToken, true);
+        m.tokens.removeString (rightToken, true);
+        if (m.leftToken.equalsIgnoreCase (leftToken) || m.leftToken.equalsIgnoreCase (rightToken))
+            m.leftToken = {};
+        if (m.rightToken.equalsIgnoreCase (leftToken) || m.rightToken.equalsIgnoreCase (rightToken))
+            m.rightToken = {};
+    }
+    juce::StringArray taken;
+    for (const auto& m : mics)
+        taken.add (m.id);
+    importer::MicConfig pair;
+    pair.id = library::makeUnique (library::makeSafeId (leftToken).toLowerCase(), taken);
+    pair.name = leftToken + " / " + rightToken;
+    pair.shortName = pair.id.substring (0, 3).toUpperCase();
+    pair.colour = theme::micFallback[mics.size() % 8];
+    pair.leftToken = leftToken;
+    pair.rightToken = rightToken;
+    pair.include = true;
+    mics.push_back (pair);
+    mics.erase (std::remove_if (mics.begin(), mics.end(), [] (const importer::MicConfig& m)
+                                { return m.tokens.isEmpty() && m.leftToken.isEmpty() && m.rightToken.isEmpty(); }),
+                mics.end());
+    rebuild();
 }
 
 void MicsPage::setTarget (const juce::String& token, int choice)
@@ -708,7 +874,22 @@ void MicsPage::setTarget (const juce::String& token, int choice)
         if (m.rightToken.equalsIgnoreCase (token))
             m.rightToken = {};
     }
-    if (choice == 1000 || choice == 1001)
+    if (choice >= 2000 && choice - 2000 < static_cast<int> (mappedLibraryMics.size()))
+    {
+        // MIC-09: map this token onto a mic from the selected existing library.
+        const auto& target = mappedLibraryMics[static_cast<size_t> (choice - 2000)];
+        importer::MicConfig mic;
+        mic.id = target.id;
+        mic.name = target.name;
+        mic.shortName = target.shortName;
+        mic.colour = target.colour;
+        mic.kind = target.kind;
+        mic.defaultWeight = target.defaultWeight;
+        mic.tokens.add (token);
+        mic.include = true;
+        mics.push_back (mic);
+    }
+    else if (choice == 1000 || choice == 1001)
     {
         importer::MicConfig mic;
         juce::StringArray taken;
@@ -750,14 +931,20 @@ void MicsPage::setTarget (const juce::String& token, int choice)
 
 void MicsPage::mapToLibrary (int index)
 {
-    // MIC-09: take the IDs (and names, colours, kinds) of the same mics in an existing library.
+    // MIC-09: take the IDs (and names, colours, kinds) of the same mics in an existing library, and expose the rest
+    // in the token dropdowns so unmatched tokens can be mapped onto them manually too.
+    mappedLibraryMics.clear();
     if (! juce::isPositiveAndBelow (index, static_cast<int> (libraries.size())))
+    {
+        rebuild();
         return;
+    }
     library::LibraryDefinition existing;
     if (library::manifest::readFile (libraries[static_cast<size_t> (index)].root.getChildFile ("library.json"),
                                      existing)
             .failed())
         return;
+    mappedLibraryMics = existing.mics;
     for (auto& mic : session.profile.micSetup.mics)
         for (const auto& old : existing.mics)
         {
@@ -845,18 +1032,50 @@ juce::String wordsOf (const importer::LayerSetup& setup)
 LayersPage::LayersPage (ImportWizard& w)
     : WizardPage (w)
 {
+    caption (soundCaption, strings::columnSound);
+    caption (scopeCaption, strings::applyScope);
     caption (sourceCaption, strings::layerSource);
+    caption (rangesCaption, strings::rangesLabel);
+    caption (templateCaption, strings::templateLabel);
     caption (wordsCaption, strings::dynamicNames);
     caption (clustersCaption, strings::clusters);
-    caption (rangesCaption, strings::rangesLabel);
     caption (takesCaption, strings::maxTakes);
-    styleCaption (planInfo, theme::textBody);
-    sourceBox.addItemList ({ strings::layerFromToken, strings::layerFromLoudness }, 1);
+    styleCaption (planInfo, theme::textSmall);
+
+    soundBox.setTooltip (strings::columnSound);
+    soundBox.setTitle (strings::columnSound);
+    soundBox.onChange = [this]
+    {
+        const auto idx = soundBox.getSelectedId() - 1;
+        if (juce::isPositiveAndBelow (idx, static_cast<int> (plan.sounds.size())))
+        {
+            selectedSoundId = plan.sounds[static_cast<size_t> (idx)].id;
+            selectedHitKey = {};
+            syncControlsToSelection();
+            list.updateContent();
+            if (list.getSelectedRow() < 0 && getNumRows() > 0)
+                list.selectRow (0);
+            repaint();
+        }
+    };
+
+    scopeBox.setTooltip (strings::tipApplyScope);
+    scopeBox.setTitle (strings::applyScope);
+    scopeBox.onChange = [this] { syncControlsToSelection(); };
+
+    sourceBox.addItemList ({ strings::layerFromToken, strings::layerFromFolder, strings::layerFromLoudness }, 1);
     sourceBox.setTooltip (strings::tipLayerSource);
     sourceBox.setTitle (strings::layerSource);
-    rangesBox.addItemList ({ strings::rangeLoudness, strings::rangeEqual, strings::rangeToken }, 1);
+    rangesBox.addItemList ({ strings::rangeLoudness, strings::rangeEqual, strings::rangeToken, strings::rangeCustom },
+                           1);
     rangesBox.setTooltip (strings::tipRanges);
     rangesBox.setTitle (strings::rangesLabel);
+    templateBox.setTooltip (strings::tipTemplate);
+    templateBox.setTitle (strings::templateLabel);
+    templateBox.onChange = [this] { applySelectedTemplate(); };
+    saveTemplateButton.setTooltip (strings::tipSaveTemplate);
+    saveTemplateButton.onClick = [this] { saveCurrentTemplate(); };
+
     wordsEditor.setTooltip (strings::tipDynamicNames);
     wordsEditor.setTitle (strings::dynamicNames);
     clustersEditor.setTooltip (strings::tipClusters);
@@ -865,15 +1084,7 @@ LayersPage::LayersPage (ImportWizard& w)
     takesEditor.setTooltip (strings::tipMaxTakes);
     takesEditor.setTitle (strings::maxTakes);
     takesEditor.setInputRestrictions (2, "0123456789");
-    const auto& setup = session.profile.layerSetup;
-    sourceBox.setSelectedId (setup.source == importer::LayerSource::token ? 1 : 2, juce::dontSendNotification);
-    rangesBox.setSelectedId (setup.rangeStrategy == importer::RangeStrategy::equal   ? 2
-                             : setup.rangeStrategy == importer::RangeStrategy::token ? 3
-                                                                                     : 1,
-                             juce::dontSendNotification);
-    wordsEditor.setText (wordsOf (setup), false);
-    clustersEditor.setText (juce::String (setup.clusterCount), false);
-    takesEditor.setText (juce::String (setup.maxRoundRobins), false);
+
     sourceBox.onChange = [this] { applyEdits(); };
     rangesBox.onChange = [this] { applyEdits(); };
     for (auto* e : { &wordsEditor, &clustersEditor, &takesEditor })
@@ -881,25 +1092,159 @@ LayersPage::LayersPage (ImportWizard& w)
         e->onReturnKey = [this] { applyEdits(); };
         e->onFocusLost = [this] { applyEdits(); };
     }
+
+    mergeButton.setTooltip (strings::tipMergeLayers);
+    mergeButton.onClick = [this] { mergeSelectedLayer(); };
+    splitButton.setTooltip (strings::tipSplitLayer);
+    splitButton.onClick = [this] { splitSelectedLayer(); };
+    renameButton.setTooltip (strings::tipRenameLayer);
+    renameButton.onClick = [this] { renameSelectedLayer(); };
+    orderButton.setTooltip (strings::tipOrderByLoudness);
+    orderButton.onClick = [this] { reorderSelectedByLoudness(); };
+    excludeHitButton.setTooltip (strings::tipExcludeHit);
+    excludeHitButton.onClick = [this] { toggleExcludeSelectedHit(); };
+    moveHitButton.setTooltip (strings::tipMoveHit);
+    moveHitButton.onClick = [this] { moveSelectedHit(); };
+
     list.setModel (this);
-    list.setRowHeight (22);
+    list.setRowHeight (24);
     list.setTitle (strings::stepLayers);
+
     for (juce::Component* c : std::initializer_list<juce::Component*> {
-             &sourceCaption, &wordsCaption, &clustersCaption, &rangesCaption, &takesCaption, &planInfo, &sourceBox,
-             &rangesBox, &wordsEditor, &clustersEditor, &takesEditor, &list })
+             &soundCaption,   &scopeCaption,    &sourceCaption,      &rangesCaption, &templateCaption,
+             &wordsCaption,   &clustersCaption, &takesCaption,       &planInfo,      &soundBox,
+             &scopeBox,       &sourceBox,       &rangesBox,          &templateBox,   &wordsEditor,
+             &clustersEditor, &takesEditor,     &saveTemplateButton, &mergeButton,   &splitButton,
+             &renameButton,   &orderButton,     &excludeHitButton,   &moveHitButton, &list })
         addAndMakeVisible (c);
+
     refresh();
+}
+
+void LayersPage::entered()
+{
+    if (! session.hasMeasuredLoudness())
+    {
+        auto progress = wizard.progressCallback();
+        wizard.run (
+            strings::measuringLoudness, [progress] (importer::ImportSession& s, std::atomic<bool>& stop)
+            { s.measureLoudness (progress, &stop); }, [this] { refresh(); });
+    }
+    else
+    {
+        refresh();
+    }
+}
+
+const importer::PlanSound* LayersPage::selectedSound() const
+{
+    for (const auto& s : plan.sounds)
+        if (s.id == selectedSoundId)
+            return &s;
+    return plan.sounds.empty() ? nullptr : &plan.sounds.front();
+}
+
+importer::SoundLayerOverride& LayersPage::soundOverride (const juce::String& soundId)
+{
+    return session.profile.layerSetup.soundOverrides[soundId];
+}
+
+void LayersPage::rebuildSoundAndTemplateBoxes()
+{
+    const auto prevScope = scopeBox.getSelectedId();
+    soundBox.clear (juce::dontSendNotification);
+    int soundSel = 1;
+    for (size_t i = 0; i < plan.sounds.size(); ++i)
+    {
+        const auto& s = plan.sounds[i];
+        const auto edited = session.profile.layerSetup.soundOverrides.count (s.id) > 0;
+        soundBox.addItem (s.sourceName + " (" + s.category + ")" + (edited ? " *" : ""), static_cast<int> (i) + 1);
+        if (s.id == selectedSoundId)
+            soundSel = static_cast<int> (i) + 1;
+    }
+    if (selectedSoundId.isEmpty() && ! plan.sounds.empty())
+        selectedSoundId = plan.sounds.front().id;
+    soundBox.setSelectedId (soundSel, juce::dontSendNotification);
+
+    scopeBox.clear (juce::dontSendNotification);
+    scopeBox.addItem (strings::scopeAll, 1);
+    scopeBox.addItem (strings::scopeSound, 2);
+    juce::StringArray categories;
+    for (const auto& s : plan.sounds)
+        if (s.category.isNotEmpty())
+            categories.addIfNotAlreadyThere (s.category);
+    categories.sortNatural();
+    for (int i = 0; i < categories.size(); ++i)
+        scopeBox.addItem (categories[i], 10 + i);
+    scopeBox.setSelectedId (prevScope > 0 ? prevScope : 1, juce::dontSendNotification);
+
+    availableTemplates = importer::LayerSetup::builtInTemplates();
+    for (const auto& t : session.profile.layerSetup.templates)
+        availableTemplates.push_back (t);
+    templateBox.clear (juce::dontSendNotification);
+    templateBox.addItem (strings::none, 1);
+    for (size_t i = 0; i < availableTemplates.size(); ++i)
+        templateBox.addItem (availableTemplates[i].name, static_cast<int> (i) + 2);
+    templateBox.setSelectedId (1, juce::dontSendNotification);
+}
+
+void LayersPage::syncControlsToSelection()
+{
+    const auto& setup = session.profile.layerSetup;
+    const auto* sound = selectedSound();
+    const bool perSound = scopeBox.getSelectedId() == 2 && sound != nullptr;
+    const auto ovIt = sound != nullptr ? setup.soundOverrides.find (sound->id) : setup.soundOverrides.end();
+    const importer::SoundLayerOverride* ov = ovIt != setup.soundOverrides.end() ? &ovIt->second : nullptr;
+
+    const auto src = (perSound && ov != nullptr && ov->source.has_value()) ? *ov->source : setup.source;
+    sourceBox.setSelectedId (src == importer::LayerSource::folder     ? 2
+                             : src == importer::LayerSource::loudness ? 3
+                                                                      : 1,
+                             juce::dontSendNotification);
+
+    const auto rs =
+        (perSound && ov != nullptr && ov->rangeStrategy.has_value()) ? *ov->rangeStrategy : setup.rangeStrategy;
+    rangesBox.setSelectedId (rs == importer::RangeStrategy::equal    ? 2
+                             : rs == importer::RangeStrategy::token  ? 3
+                             : rs == importer::RangeStrategy::custom ? 4
+                                                                     : 1,
+                             juce::dontSendNotification);
+
+    const auto clusters = (perSound && ov != nullptr && ov->clusterCount >= 0) ? ov->clusterCount : setup.clusterCount;
+    wordsEditor.setText (wordsOf (setup), false);
+    clustersEditor.setText (juce::String (clusters), false);
+    takesEditor.setText (juce::String (setup.maxRoundRobins), false);
+
+    // Update hit-action button text based on selected hit.
+    bool isExcluded = false;
+    if (sound != nullptr && selectedHitKey.isNotEmpty() && ov != nullptr)
+        isExcluded =
+            std::find (ov->excludedHits.begin(), ov->excludedHits.end(), selectedHitKey) != ov->excludedHits.end();
+    excludeHitButton.setButtonText (isExcluded ? strings::includeHit : strings::excludeHit);
+    excludeHitButton.setEnabled (sound != nullptr && selectedHitKey.isNotEmpty());
+    moveHitButton.setEnabled (sound != nullptr && selectedHitKey.isNotEmpty() && ! isExcluded);
+    const auto numLayers = sound != nullptr ? static_cast<int> (sound->layers.size()) : 0;
+    const auto selLayer = list.getSelectedRow();
+    mergeButton.setEnabled (numLayers >= 2 && juce::isPositiveAndBelow (selLayer, numLayers));
+    splitButton.setEnabled (sound != nullptr && juce::isPositiveAndBelow (selLayer, numLayers) &&
+                            sound->layers[static_cast<size_t> (selLayer)].hits.size() >= 2);
+    renameButton.setEnabled (juce::isPositiveAndBelow (selLayer, numLayers));
+    orderButton.setEnabled (numLayers >= 2 && session.hasMeasuredLoudness());
 }
 
 void LayersPage::applyEdits()
 {
     auto& setup = session.profile.layerSetup;
-    setup.source = sourceBox.getSelectedId() == 2 ? importer::LayerSource::loudness : importer::LayerSource::token;
-    setup.rangeStrategy = rangesBox.getSelectedId() == 2   ? importer::RangeStrategy::equal
-                          : rangesBox.getSelectedId() == 3 ? importer::RangeStrategy::token
-                                                           : importer::RangeStrategy::loudness;
-    setup.clusterCount = juce::jlimit (0, 32, clustersEditor.getText().getIntValue());
+    const auto chosenSource = sourceBox.getSelectedId() == 2   ? importer::LayerSource::folder
+                              : sourceBox.getSelectedId() == 3 ? importer::LayerSource::loudness
+                                                               : importer::LayerSource::token;
+    const auto chosenRange = rangesBox.getSelectedId() == 2   ? importer::RangeStrategy::equal
+                             : rangesBox.getSelectedId() == 3 ? importer::RangeStrategy::token
+                             : rangesBox.getSelectedId() == 4 ? importer::RangeStrategy::custom
+                                                              : importer::RangeStrategy::loudness;
+    const auto chosenClusters = juce::jlimit (0, 32, clustersEditor.getText().getIntValue());
     setup.maxRoundRobins = juce::jlimit (1, 16, takesEditor.getText().getIntValue());
+
     std::vector<std::pair<juce::String, int>> words;
     int rank = 0;
     for (const auto& group : juce::StringArray::fromTokens (wordsEditor.getText(), " ", ""))
@@ -911,14 +1256,337 @@ void LayersPage::applyEdits()
     }
     if (! words.empty())
         setup.dynamicNames = words;
-    session.setPattern (session.profile.pattern); // the last analysis no longer applies
+
+    const auto scopeId = scopeBox.getSelectedId();
+    if (scopeId == 2)
+    {
+        if (const auto* s = selectedSound())
+        {
+            auto& ov = soundOverride (s->id);
+            if (! ov.source.has_value() || *ov.source != chosenSource || ov.clusterCount != chosenClusters)
+            {
+                ov.loudnessBoundaries.clear();
+                ov.hitLayerOverride.clear();
+            }
+            ov.source = chosenSource;
+            ov.clusterCount = chosenClusters;
+            ov.rangeStrategy = chosenRange;
+        }
+    }
+    else if (scopeId >= 10)
+    {
+        const auto category = scopeBox.getText();
+        for (const auto& s : plan.sounds)
+            if (s.category.equalsIgnoreCase (category))
+            {
+                auto& ov = soundOverride (s.id);
+                ov.source = chosenSource;
+                ov.clusterCount = chosenClusters;
+                ov.loudnessBoundaries.clear();
+                ov.hitLayerOverride.clear();
+                ov.rangeStrategy = chosenRange;
+            }
+    }
+    else
+    {
+        setup.source = chosenSource;
+        setup.clusterCount = chosenClusters;
+        setup.rangeStrategy = chosenRange;
+        for (auto& [id, ov] : setup.soundOverrides)
+        {
+            ov.source.reset();
+            ov.clusterCount = -1;
+            ov.loudnessBoundaries.clear();
+            ov.rangeStrategy.reset();
+        }
+    }
+    session.invalidateAnalysis();
     refresh();
+}
+
+void LayersPage::applySelectedTemplate()
+{
+    const auto idx = templateBox.getSelectedId() - 2;
+    if (! juce::isPositiveAndBelow (idx, static_cast<int> (availableTemplates.size())))
+        return;
+    const auto& tmpl = availableTemplates[static_cast<size_t> (idx)];
+    const auto scopeId = scopeBox.getSelectedId();
+    if (scopeId == 2)
+    {
+        if (const auto* s = selectedSound())
+        {
+            auto& ov = soundOverride (s->id);
+            ov.source = tmpl.source;
+            ov.clusterCount = tmpl.clusterCount;
+            ov.loudnessBoundaries.clear();
+            ov.hitLayerOverride.clear();
+            ov.rangeStrategy = tmpl.rangeStrategy;
+            ov.customRanges.clear();
+            ov.layerNames = tmpl.layerNames;
+            session.invalidateAnalysis();
+        }
+    }
+    else
+    {
+        const auto category = scopeId >= 10 ? scopeBox.getText() : juce::String();
+        session.applyLayerTemplate (tmpl, category);
+    }
+    templateBox.setSelectedId (1, juce::dontSendNotification);
+    refresh();
+}
+
+void LayersPage::saveCurrentTemplate()
+{
+    dialogs::askForText (
+        this, strings::saveTemplateTitle, strings::namePrompt, { strings::namePrompt }, { "Custom layers" },
+        [safe = juce::Component::SafePointer<LayersPage> (this)] (const juce::StringArray& v)
+        {
+            if (safe == nullptr || v.isEmpty() || v[0].trim().isEmpty())
+                return;
+            importer::LayerTemplate tmpl;
+            tmpl.name = v[0].trim();
+            tmpl.category = safe->scopeBox.getSelectedId() >= 10 ? safe->scopeBox.getText() : juce::String();
+            const auto& setup = safe->session.profile.layerSetup;
+            tmpl.source = safe->sourceBox.getSelectedId() == 2   ? importer::LayerSource::folder
+                          : safe->sourceBox.getSelectedId() == 3 ? importer::LayerSource::loudness
+                                                                 : importer::LayerSource::token;
+            tmpl.dynamicNames = setup.dynamicNames;
+            tmpl.clusterCount = juce::jlimit (0, 32, safe->clustersEditor.getText().getIntValue());
+            tmpl.rangeStrategy = safe->rangesBox.getSelectedId() == 2   ? importer::RangeStrategy::equal
+                                 : safe->rangesBox.getSelectedId() == 3 ? importer::RangeStrategy::token
+                                 : safe->rangesBox.getSelectedId() == 4 ? importer::RangeStrategy::custom
+                                                                        : importer::RangeStrategy::loudness;
+            tmpl.maxRoundRobins = setup.maxRoundRobins;
+            if (const auto* s = safe->selectedSound())
+                for (const auto& layer : s->layers)
+                    tmpl.layerNames.push_back (layer.name);
+            safe->session.profile.layerSetup.templates.push_back (std::move (tmpl));
+            safe->refresh();
+        });
+}
+
+void LayersPage::mergeSelectedLayer()
+{
+    const auto* s = selectedSound();
+    if (s == nullptr || s->layers.size() < 2)
+        return;
+    const auto sel = list.getSelectedRow();
+    if (! juce::isPositiveAndBelow (sel, static_cast<int> (s->layers.size())))
+        return;
+    const auto target = sel > 0 ? sel - 1 : sel;
+    const auto removed = sel > 0 ? sel : sel + 1;
+    auto& ov = soundOverride (s->id);
+    ov.hitLayerOverride.clear();
+    ov.loudnessBoundaries.clear();
+    std::vector<juce::String> names;
+    for (size_t l = 0; l < s->layers.size(); ++l)
+    {
+        const auto li = static_cast<int> (l);
+        const auto dst = li == removed ? target : (li > removed ? li - 1 : li);
+        for (const auto h : s->layers[l].hits)
+            ov.hitLayerOverride[plan.hits[static_cast<size_t> (h)].key] = dst;
+        if (li != removed)
+            names.push_back (s->layers[l].name);
+    }
+    ov.layerNames = std::move (names);
+    ov.customRanges.clear();
+    session.invalidateAnalysis();
+    refresh();
+    list.selectRow (target);
+}
+
+void LayersPage::splitSelectedLayer()
+{
+    const auto* s = selectedSound();
+    if (s == nullptr)
+        return;
+    const auto sel = list.getSelectedRow();
+    if (! juce::isPositiveAndBelow (sel, static_cast<int> (s->layers.size())))
+        return;
+    auto hits = s->layers[static_cast<size_t> (sel)].hits;
+    if (hits.size() < 2)
+        return;
+    std::stable_sort (
+        hits.begin(), hits.end(),
+        [this] (int a, int b)
+        {
+            const auto la = a < static_cast<int> (hitLoudness.size()) ? hitLoudness[static_cast<size_t> (a)] : -120.0f;
+            const auto lb = b < static_cast<int> (hitLoudness.size()) ? hitLoudness[static_cast<size_t> (b)] : -120.0f;
+            return la < lb;
+        });
+    const auto mid = hits.size() / 2;
+    auto& ov = soundOverride (s->id);
+    ov.hitLayerOverride.clear();
+    ov.loudnessBoundaries.clear();
+    std::vector<juce::String> names;
+    for (size_t l = 0; l < s->layers.size(); ++l)
+    {
+        const auto li = static_cast<int> (l);
+        if (li < sel)
+        {
+            for (const auto h : s->layers[l].hits)
+                ov.hitLayerOverride[plan.hits[static_cast<size_t> (h)].key] = li;
+            names.push_back (s->layers[l].name);
+        }
+        else if (li == sel)
+        {
+            for (size_t k = 0; k < hits.size(); ++k)
+                ov.hitLayerOverride[plan.hits[static_cast<size_t> (hits[k])].key] = k < mid ? sel : sel + 1;
+            names.push_back (s->layers[l].name + "a");
+            names.push_back (s->layers[l].name + "b");
+        }
+        else
+        {
+            for (const auto h : s->layers[l].hits)
+                ov.hitLayerOverride[plan.hits[static_cast<size_t> (h)].key] = li + 1;
+            names.push_back (s->layers[l].name);
+        }
+    }
+    ov.layerNames = std::move (names);
+    ov.customRanges.clear();
+    session.invalidateAnalysis();
+    refresh();
+    list.selectRow (sel);
+}
+
+void LayersPage::renameSelectedLayer()
+{
+    const auto* s = selectedSound();
+    if (s == nullptr)
+        return;
+    const auto sel = list.getSelectedRow();
+    if (! juce::isPositiveAndBelow (sel, static_cast<int> (s->layers.size())))
+        return;
+    const auto soundId = s->id;
+    const auto currentName = s->layers[static_cast<size_t> (sel)].name;
+    const auto numLayers = s->layers.size();
+    std::vector<juce::String> existing;
+    for (const auto& l : s->layers)
+        existing.push_back (l.name);
+    dialogs::askForText (this, strings::renameLayer, strings::namePrompt, { strings::namePrompt }, { currentName },
+                         [safe = juce::Component::SafePointer<LayersPage> (this), soundId, sel, numLayers,
+                          existing] (const juce::StringArray& v)
+                         {
+                             if (safe == nullptr || v.isEmpty() || v[0].trim().isEmpty())
+                                 return;
+                             auto& ov = safe->soundOverride (soundId);
+                             if (ov.layerNames.size() < numLayers)
+                                 ov.layerNames = existing;
+                             ov.layerNames[static_cast<size_t> (sel)] = v[0].trim();
+                             safe->session.invalidateAnalysis();
+                             safe->refresh();
+                         });
+}
+
+void LayersPage::toggleExcludeSelectedHit()
+{
+    const auto* s = selectedSound();
+    if (s == nullptr || selectedHitKey.isEmpty())
+        return;
+    auto& ov = soundOverride (s->id);
+    const auto it = std::find (ov.excludedHits.begin(), ov.excludedHits.end(), selectedHitKey);
+    if (it != ov.excludedHits.end())
+        ov.excludedHits.erase (it);
+    else
+        ov.excludedHits.push_back (selectedHitKey);
+    session.invalidateAnalysis();
+    refresh();
+}
+
+void LayersPage::moveSelectedHit()
+{
+    const auto* s = selectedSound();
+    if (s == nullptr || selectedHitKey.isEmpty())
+        return;
+    juce::PopupMenu menu;
+    for (size_t l = 0; l < s->layers.size(); ++l)
+        menu.addItem (static_cast<int> (l) + 1,
+                      "L" + juce::String (static_cast<int> (l) + 1) + "  " + s->layers[l].name);
+    menu.addSeparator();
+    const auto newLayerId = static_cast<int> (s->layers.size()) + 1;
+    menu.addItem (newLayerId, "L" + juce::String (newLayerId) + " (new layer)");
+    const auto soundId = s->id;
+    const auto hitKey = selectedHitKey;
+    std::map<juce::String, int> snapshot;
+    for (size_t l = 0; l < s->layers.size(); ++l)
+        for (const auto h : s->layers[l].hits)
+            snapshot[plan.hits[static_cast<size_t> (h)].key] = static_cast<int> (l);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&moveHitButton),
+                        [safe = juce::Component::SafePointer<LayersPage> (this), soundId, hitKey, snapshot] (int chosen)
+                        {
+                            if (safe == nullptr || chosen <= 0)
+                                return;
+                            auto& ov = safe->soundOverride (soundId);
+                            ov.loudnessBoundaries.clear();
+                            ov.hitLayerOverride = snapshot;
+                            ov.hitLayerOverride[hitKey] = chosen - 1;
+                            safe->session.invalidateAnalysis();
+                            safe->refresh();
+                        });
+}
+
+void LayersPage::reorderSelectedByLoudness()
+{
+    const auto* s = selectedSound();
+    if (s == nullptr)
+        return;
+    auto& ov = soundOverride (s->id);
+    ov.orderByLoudness = true;
+    session.invalidateAnalysis();
+    refresh();
+}
+
+std::vector<std::pair<int, int>> LayersPage::currentRanges (const importer::PlanSound& sound) const
+{
+    const auto& setup = session.profile.layerSetup;
+    auto strategy = setup.rangeStrategy;
+    const auto* custom = &setup.customRanges;
+    if (const auto ov = setup.soundOverrides.find (sound.id); ov != setup.soundOverrides.end())
+    {
+        if (ov->second.rangeStrategy.has_value())
+            strategy = *ov->second.rangeStrategy;
+        if (! ov->second.customRanges.empty())
+            custom = &ov->second.customRanges;
+    }
+    std::vector<float> layerLufs;
+    std::vector<int> tokenVels;
+    for (const auto& layer : sound.layers)
+    {
+        std::vector<float> vals;
+        for (const auto h : layer.hits)
+            if (h < static_cast<int> (hitLoudness.size()))
+                vals.push_back (hitLoudness[static_cast<size_t> (h)]);
+        std::sort (vals.begin(), vals.end());
+        layerLufs.push_back (vals.empty() ? -40.0f : vals[vals.size() / 2]);
+        tokenVels.push_back (layer.tokenVelocity);
+    }
+    return importer::velocityRanges (strategy, layerLufs, tokenVels, *custom);
+}
+
+std::vector<float> LayersPage::currentBoundaries (const importer::PlanSound& sound) const
+{
+    const auto& setup = session.profile.layerSetup;
+    if (const auto ov = setup.soundOverrides.find (sound.id);
+        ov != setup.soundOverrides.end() && ! ov->second.loudnessBoundaries.empty())
+        return ov->second.loudnessBoundaries;
+    std::vector<float> vals;
+    for (const auto h : sound.hits)
+        if (! plan.hits[static_cast<size_t> (h)].excluded && h < static_cast<int> (hitLoudness.size()))
+            vals.push_back (hitLoudness[static_cast<size_t> (h)]);
+    int clusters = setup.clusterCount;
+    if (const auto ov = setup.soundOverrides.find (sound.id);
+        ov != setup.soundOverrides.end() && ov->second.clusterCount >= 0)
+        clusters = ov->second.clusterCount;
+    return importer::defaultClusterBoundaries (vals, clusters);
 }
 
 void LayersPage::refresh()
 {
-    const auto r = session.plan (plan);
+    const auto r = session.planWithLoudness (plan, hitLoudness);
     planError = r.getErrorMessage();
+    rebuildSoundAndTemplateBoxes();
+    syncControlsToSelection();
+
     juce::String text;
     if (r.failed())
         text = planError;
@@ -932,12 +1600,13 @@ void LayersPage::refresh()
         if (! plan.unknownMicFiles.empty())
             text << juce::String::fromUTF8 (" \xc2\xb7 ")
                  << juce::String (static_cast<int> (plan.unknownMicFiles.size())) << " " << strings::excluded;
-        if (session.profile.layerSetup.source == importer::LayerSource::loudness)
-            text << juce::String::fromUTF8 (" \xc2\xb7 ") << strings::layerFromLoudness << ": " << strings::stepAnalyse;
     }
     planInfo.setText (text, juce::dontSendNotification);
     list.updateContent();
+    if (list.getSelectedRow() < 0 && getNumRows() > 0)
+        list.selectRow (0);
     list.repaint();
+    repaint();
 }
 
 juce::String LayersPage::summary() const
@@ -947,50 +1616,434 @@ juce::String LayersPage::summary() const
 
 int LayersPage::getNumRows()
 {
-    return static_cast<int> (plan.sounds.size());
+    const auto* s = selectedSound();
+    return s != nullptr ? static_cast<int> (s->layers.size()) : 0;
+}
+
+void LayersPage::selectedRowsChanged (int)
+{
+    syncControlsToSelection();
+    repaint();
 }
 
 void LayersPage::paintListBoxItem (int row, juce::Graphics& g, int width, int height, bool selected)
 {
-    if (! juce::isPositiveAndBelow (row, static_cast<int> (plan.sounds.size())))
+    const auto* s = selectedSound();
+    if (s == nullptr || ! juce::isPositiveAndBelow (row, static_cast<int> (s->layers.size())))
         return;
-    const auto& s = plan.sounds[static_cast<size_t> (row)];
+    const auto& layer = s->layers[static_cast<size_t> (row)];
+    const auto ranges = currentRanges (*s);
+    const auto colour = theme::micFallback[static_cast<size_t> (row) % 8];
     if (selected)
-        g.fillAll (theme::accent.withAlpha (0.2f));
-    juce::StringArray layers;
-    for (const auto& layer : s.layers)
-        layers.add ((layer.name.isNotEmpty() ? layer.name : layer.token) + " x" +
-                    juce::String (static_cast<int> (layer.hits.size())));
+        g.fillAll (theme::accent.withAlpha (0.22f));
+    g.setColour (colour);
+    g.fillRoundedRectangle (4.0f, 5.0f, 8.0f, static_cast<float> (height - 10), 2.0f);
     g.setColour (theme::textPrimary);
     g.setFont (theme::font (theme::textBody, true));
-    g.drawText (s.sourceName, 6, 0, 200, height, juce::Justification::centredLeft, true);
+    const auto label = "L" + juce::String (row + 1) + "  " + (layer.name.isNotEmpty() ? layer.name : layer.token);
+    g.drawText (label, 18, 0, 120, height, juce::Justification::centredLeft, true);
     g.setColour (theme::textSecondary);
     g.setFont (theme::font (theme::textSmall));
-    g.drawText (s.category + "   " + s.mics.joinIntoString (" ") + "   " +
-                    (session.profile.layerSetup.source == importer::LayerSource::loudness
-                         ? juce::String (static_cast<int> (s.hits.size())) + " " + strings::columnHits
-                         : layers.joinIntoString ("  ")),
-                212, 0, width - 218, height, juce::Justification::centredLeft, true);
+    g.drawText ("RR " + juce::String (static_cast<int> (layer.hits.size())), 140, 0, 44, height,
+                juce::Justification::centredLeft);
+    if (row < static_cast<int> (ranges.size()))
+    {
+        const auto [lo, hi] = ranges[static_cast<size_t> (row)];
+        g.drawText ("vel " + juce::String (lo) + "-" + juce::String (hi), 186, 0, 74, height,
+                    juce::Justification::centredLeft);
+        const auto barX = 264;
+        const auto barW = std::max (20, width - barX - 8);
+        g.setColour (theme::bg0);
+        g.fillRoundedRectangle (static_cast<float> (barX), 7.0f, static_cast<float> (barW),
+                                static_cast<float> (height - 14), 2.0f);
+        const auto x0 = barX + barW * (lo - 1) / 127;
+        const auto x1 = barX + barW * hi / 127;
+        g.setColour (colour.withAlpha (0.85f));
+        g.fillRoundedRectangle (static_cast<float> (x0), 7.0f, static_cast<float> (std::max (2, x1 - x0)),
+                                static_cast<float> (height - 14), 2.0f);
+    }
+}
+
+juce::Rectangle<int> LayersPage::scatterArea() const
+{
+    auto area = getLocalBounds();
+    area.removeFromTop (64 + 22);
+    return area.removeFromLeft (std::max (260, area.getWidth() * 46 / 100));
+}
+
+juce::Rectangle<int> LayersPage::rangeBarArea() const
+{
+    auto area = getLocalBounds();
+    area.removeFromTop (64 + 22);
+    area.removeFromLeft (std::max (260, area.getWidth() * 46 / 100) + 12);
+    area.removeFromBottom (34);
+    return area.removeFromBottom (26);
+}
+
+void LayersPage::paint (juce::Graphics& g)
+{
+    const auto scatter = scatterArea();
+    g.setColour (theme::bg0);
+    g.fillRoundedRectangle (scatter.toFloat(), 4.0f);
+    g.setColour (theme::line);
+    g.drawRoundedRectangle (scatter.toFloat(), 4.0f, 1.0f);
+
+    const auto* s = selectedSound();
+    if (s == nullptr || s->hits.empty())
+        return;
+
+    // Loudness scatter plot (GUI-53): x = hit sorted by loudness, y = measured LUFS, draggable cluster boundaries.
+    auto plot = scatter.reduced (8, 8);
+    auto hintArea = plot.removeFromBottom (16);
+    g.setColour (theme::textSecondary);
+    g.setFont (theme::font (theme::textSmall));
+    g.drawText (strings::scatterHint, hintArea, juce::Justification::centredLeft, true);
+
+    auto axis = plot.removeFromLeft (38);
+    float minDb = 1.0e9f, maxDb = -1.0e9f;
+    for (const auto h : s->hits)
+        if (h < static_cast<int> (hitLoudness.size()) && hitLoudness[static_cast<size_t> (h)] > -119.0f)
+        {
+            minDb = std::min (minDb, hitLoudness[static_cast<size_t> (h)]);
+            maxDb = std::max (maxDb, hitLoudness[static_cast<size_t> (h)]);
+        }
+    if (minDb > maxDb)
+    {
+        minDb = -48.0f;
+        maxDb = -6.0f;
+    }
+    minDb = std::floor (minDb / 5.0f) * 5.0f - 4.0f;
+    maxDb = std::ceil (maxDb / 5.0f) * 5.0f + 4.0f;
+    auto yForDb = [&] (float db) -> float
+    {
+        const auto norm = (db - minDb) / std::max (1.0f, maxDb - minDb);
+        return static_cast<float> (plot.getBottom()) -
+               std::clamp (norm, 0.0f, 1.0f) * static_cast<float> (plot.getHeight());
+    };
+
+    for (int step = 0; step <= 4; ++step)
+    {
+        const auto db = minDb + (maxDb - minDb) * static_cast<float> (step) / 4.0f;
+        const auto y = yForDb (db);
+        g.setColour (theme::line.withAlpha (0.5f));
+        g.drawHorizontalLine (juce::roundToInt (y), static_cast<float> (plot.getX()),
+                              static_cast<float> (plot.getRight()));
+        g.setColour (theme::textSecondary);
+        g.drawText (juce::String (juce::roundToInt (db)), axis.getX(), juce::roundToInt (y) - 7, axis.getWidth() - 4,
+                    14, juce::Justification::centredRight);
+    }
+
+    // Build hit -> layer map and sort hits by loudness for clear scatter display.
+    std::map<int, int> layerOfHit;
+    for (size_t l = 0; l < s->layers.size(); ++l)
+        for (const auto h : s->layers[l].hits)
+            layerOfHit[h] = static_cast<int> (l);
+
+    auto ordered = s->hits;
+    std::stable_sort (
+        ordered.begin(), ordered.end(),
+        [this] (int a, int b)
+        {
+            const auto la = a < static_cast<int> (hitLoudness.size()) ? hitLoudness[static_cast<size_t> (a)] : -120.0f;
+            const auto lb = b < static_cast<int> (hitLoudness.size()) ? hitLoudness[static_cast<size_t> (b)] : -120.0f;
+            return la < lb;
+        });
+
+    // Draggable horizontal cluster boundaries (loudness mode).
+    const auto ovIt = session.profile.layerSetup.soundOverrides.find (s->id);
+    const auto effectiveSource =
+        (ovIt != session.profile.layerSetup.soundOverrides.end() && ovIt->second.source.has_value())
+            ? *ovIt->second.source
+            : session.profile.layerSetup.source;
+    if (effectiveSource == importer::LayerSource::loudness && session.hasMeasuredLoudness())
+    {
+        const auto bounds = currentBoundaries (*s);
+        const float dashes[] { 5.0f, 4.0f };
+        for (size_t b = 0; b < bounds.size(); ++b)
+        {
+            const auto y = yForDb (bounds[b]);
+            g.setColour (static_cast<int> (b) == dragBoundary ? theme::accent : theme::textSecondary.withAlpha (0.85f));
+            g.drawDashedLine ({ static_cast<float> (plot.getX()), y, static_cast<float> (plot.getRight()), y }, dashes,
+                              2, static_cast<int> (b) == dragBoundary ? 2.0f : 1.0f);
+        }
+    }
+
+    for (size_t i = 0; i < ordered.size(); ++i)
+    {
+        const auto h = ordered[i];
+        const auto& hit = plan.hits[static_cast<size_t> (h)];
+        const auto lufs = h < static_cast<int> (hitLoudness.size()) ? hitLoudness[static_cast<size_t> (h)] : minDb;
+        const auto x = static_cast<float> (plot.getX()) + (static_cast<float> (i) + 0.5f) /
+                                                              static_cast<float> (ordered.size()) *
+                                                              static_cast<float> (plot.getWidth());
+        const auto y = yForDb (lufs);
+        const auto isSel = hit.key == selectedHitKey;
+        if (hit.excluded)
+        {
+            g.setColour (theme::textSecondary.withAlpha (0.6f));
+            g.drawLine (x - 4.0f, y - 4.0f, x + 4.0f, y + 4.0f, 1.5f);
+            g.drawLine (x + 4.0f, y - 4.0f, x - 4.0f, y + 4.0f, 1.5f);
+        }
+        else
+        {
+            const auto layer = layerOfHit.count (h) > 0 ? layerOfHit[h] : 0;
+            g.setColour (theme::micFallback[static_cast<size_t> (layer) % 8]);
+            g.fillEllipse (x - 4.5f, y - 4.5f, 9.0f, 9.0f);
+        }
+        if (isSel)
+        {
+            g.setColour (theme::textPrimary);
+            g.drawEllipse (x - 7.0f, y - 7.0f, 14.0f, 14.0f, 1.6f);
+        }
+    }
+
+    // 1-127 velocity range preview bar (LAY-04 / GUI-53).
+    const auto bar = rangeBarArea();
+    g.setColour (theme::bg0);
+    g.fillRoundedRectangle (bar.toFloat(), 4.0f);
+    const auto ranges = currentRanges (*s);
+    for (size_t l = 0; l < ranges.size(); ++l)
+    {
+        const auto [lo, hi] = ranges[l];
+        const auto x0 = bar.getX() + bar.getWidth() * (lo - 1) / 127;
+        const auto x1 = bar.getX() + bar.getWidth() * hi / 127;
+        const auto r = juce::Rectangle<int> (x0, bar.getY(), std::max (2, x1 - x0), bar.getHeight());
+        g.setColour (theme::micFallback[l % 8].withAlpha (0.75f));
+        g.fillRect (r.reduced (1));
+        if (r.getWidth() >= 34)
+        {
+            g.setColour (theme::bg0);
+            g.setFont (theme::font (theme::textSmall, true));
+            g.drawText (juce::String (lo) + "-" + juce::String (hi), r, juce::Justification::centred);
+        }
+    }
+    g.setColour (theme::line);
+    g.drawRoundedRectangle (bar.toFloat(), 4.0f, 1.0f);
+}
+
+void LayersPage::mouseDown (const juce::MouseEvent& e)
+{
+    dragBoundary = -1;
+    dragRangeBoundary = -1;
+    const auto* s = selectedSound();
+    if (s == nullptr || s->hits.empty())
+        return;
+
+    const auto bar = rangeBarArea();
+    if (bar.contains (e.getPosition()))
+    {
+        const auto ranges = currentRanges (*s);
+        for (size_t l = 0; l + 1 < ranges.size(); ++l)
+        {
+            const auto bx = bar.getX() + bar.getWidth() * ranges[l].second / 127;
+            if (std::abs (e.x - bx) <= 8)
+            {
+                dragRangeBoundary = static_cast<int> (l);
+                auto& ov = soundOverride (s->id);
+                ov.rangeStrategy = importer::RangeStrategy::custom;
+                ov.customRanges = ranges;
+                return;
+            }
+        }
+        return;
+    }
+
+    const auto scatter = scatterArea();
+    if (! scatter.contains (e.getPosition()))
+        return;
+    auto plot = scatter.reduced (8, 8);
+    plot.removeFromBottom (16);
+    plot.removeFromLeft (38);
+
+    float minDb = 1.0e9f, maxDb = -1.0e9f;
+    for (const auto h : s->hits)
+        if (h < static_cast<int> (hitLoudness.size()) && hitLoudness[static_cast<size_t> (h)] > -119.0f)
+        {
+            minDb = std::min (minDb, hitLoudness[static_cast<size_t> (h)]);
+            maxDb = std::max (maxDb, hitLoudness[static_cast<size_t> (h)]);
+        }
+    if (minDb > maxDb)
+    {
+        minDb = -48.0f;
+        maxDb = -6.0f;
+    }
+    minDb = std::floor (minDb / 5.0f) * 5.0f - 4.0f;
+    maxDb = std::ceil (maxDb / 5.0f) * 5.0f + 4.0f;
+    auto yForDb = [&] (float db) -> float
+    {
+        const auto norm = (db - minDb) / std::max (1.0f, maxDb - minDb);
+        return static_cast<float> (plot.getBottom()) -
+               std::clamp (norm, 0.0f, 1.0f) * static_cast<float> (plot.getHeight());
+    };
+
+    // Check draggable cluster boundaries first (loudness mode).
+    const auto ovIt = session.profile.layerSetup.soundOverrides.find (s->id);
+    const auto effectiveSource =
+        (ovIt != session.profile.layerSetup.soundOverrides.end() && ovIt->second.source.has_value())
+            ? *ovIt->second.source
+            : session.profile.layerSetup.source;
+    if (effectiveSource == importer::LayerSource::loudness && session.hasMeasuredLoudness())
+    {
+        const auto bounds = currentBoundaries (*s);
+        for (size_t b = 0; b < bounds.size(); ++b)
+            if (std::abs (static_cast<float> (e.y) - yForDb (bounds[b])) <= 7.0f)
+            {
+                auto& ov = soundOverride (s->id);
+                ov.source = importer::LayerSource::loudness;
+                ov.hitLayerOverride.clear();
+                ov.loudnessBoundaries = bounds;
+                dragBoundary = static_cast<int> (b);
+                repaint();
+                return;
+            }
+    }
+
+    // Otherwise select nearest hit dot.
+    auto ordered = s->hits;
+    std::stable_sort (
+        ordered.begin(), ordered.end(),
+        [this] (int a, int b)
+        {
+            const auto la = a < static_cast<int> (hitLoudness.size()) ? hitLoudness[static_cast<size_t> (a)] : -120.0f;
+            const auto lb = b < static_cast<int> (hitLoudness.size()) ? hitLoudness[static_cast<size_t> (b)] : -120.0f;
+            return la < lb;
+        });
+    float bestDist = 18.0f;
+    juce::String bestKey;
+    for (size_t i = 0; i < ordered.size(); ++i)
+    {
+        const auto h = ordered[i];
+        const auto lufs = h < static_cast<int> (hitLoudness.size()) ? hitLoudness[static_cast<size_t> (h)] : minDb;
+        const auto x = static_cast<float> (plot.getX()) + (static_cast<float> (i) + 0.5f) /
+                                                              static_cast<float> (ordered.size()) *
+                                                              static_cast<float> (plot.getWidth());
+        const auto y = yForDb (lufs);
+        const auto d = std::hypot (static_cast<float> (e.x) - x, static_cast<float> (e.y) - y);
+        if (d < bestDist)
+        {
+            bestDist = d;
+            bestKey = plan.hits[static_cast<size_t> (h)].key;
+        }
+    }
+    if (bestKey.isNotEmpty())
+    {
+        selectedHitKey = bestKey;
+        syncControlsToSelection();
+        repaint();
+    }
+}
+
+void LayersPage::mouseDrag (const juce::MouseEvent& e)
+{
+    const auto* s = selectedSound();
+    if (s == nullptr)
+        return;
+
+    if (dragRangeBoundary >= 0)
+    {
+        const auto bar = rangeBarArea();
+        auto& ov = soundOverride (s->id);
+        if (juce::isPositiveAndBelow (dragRangeBoundary, static_cast<int> (ov.customRanges.size()) - 1))
+        {
+            const auto vel = juce::jlimit (1, 126, 1 + (e.x - bar.getX()) * 127 / std::max (1, bar.getWidth()));
+            const auto i = static_cast<size_t> (dragRangeBoundary);
+            const auto lo = ov.customRanges[i].first;
+            const auto hi = ov.customRanges[i + 1].second - 1;
+            const auto clamped = juce::jlimit (lo, std::max (lo, hi), vel);
+            ov.customRanges[i].second = clamped;
+            ov.customRanges[i + 1].first = clamped + 1;
+            session.invalidateAnalysis();
+            list.repaint();
+            repaint();
+        }
+        return;
+    }
+
+    if (dragBoundary >= 0)
+    {
+        auto plot = scatterArea().reduced (8, 8);
+        plot.removeFromBottom (16);
+        plot.removeFromLeft (38);
+        float minDb = 1.0e9f, maxDb = -1.0e9f;
+        for (const auto h : s->hits)
+            if (h < static_cast<int> (hitLoudness.size()) && hitLoudness[static_cast<size_t> (h)] > -119.0f)
+            {
+                minDb = std::min (minDb, hitLoudness[static_cast<size_t> (h)]);
+                maxDb = std::max (maxDb, hitLoudness[static_cast<size_t> (h)]);
+            }
+        minDb = std::floor (minDb / 5.0f) * 5.0f - 4.0f;
+        maxDb = std::ceil (maxDb / 5.0f) * 5.0f + 4.0f;
+        const auto norm = std::clamp (static_cast<float> (plot.getBottom() - e.y) /
+                                          static_cast<float> (std::max (1, plot.getHeight())),
+                                      0.0f, 1.0f);
+        const auto db = minDb + norm * (maxDb - minDb);
+        auto& ov = soundOverride (s->id);
+        if (juce::isPositiveAndBelow (dragBoundary, static_cast<int> (ov.loudnessBoundaries.size())))
+        {
+            const auto b = static_cast<size_t> (dragBoundary);
+            const auto lowLimit = b > 0 ? ov.loudnessBoundaries[b - 1] + 0.5f : minDb + 0.5f;
+            const auto highLimit =
+                b + 1 < ov.loudnessBoundaries.size() ? ov.loudnessBoundaries[b + 1] - 0.5f : maxDb - 0.5f;
+            ov.loudnessBoundaries[b] = juce::jlimit (lowLimit, std::max (lowLimit, highLimit), db);
+            session.invalidateAnalysis();
+            refresh();
+        }
+    }
+}
+
+void LayersPage::mouseUp (const juce::MouseEvent&)
+{
+    dragBoundary = -1;
+    dragRangeBoundary = -1;
+    repaint();
 }
 
 void LayersPage::resized()
 {
     auto area = getLocalBounds();
-    auto placeRow = [&area] (juce::Label& label, juce::Component& comp, int width)
-    {
-        auto r = area.removeFromTop (26);
-        label.setBounds (r.removeFromLeft (170));
-        comp.setBounds (r.removeFromLeft (width));
-        area.removeFromTop (6);
-    };
-    placeRow (sourceCaption, sourceBox, 200);
-    placeRow (wordsCaption, wordsEditor, 360);
-    placeRow (clustersCaption, clustersEditor, 60);
-    placeRow (rangesCaption, rangesBox, 200);
-    placeRow (takesCaption, takesEditor, 60);
-    planInfo.setBounds (area.removeFromTop (22));
+    auto row1 = area.removeFromTop (28);
+    soundCaption.setBounds (row1.removeFromLeft (46));
+    soundBox.setBounds (row1.removeFromLeft (180));
+    row1.removeFromLeft (8);
+    scopeCaption.setBounds (row1.removeFromLeft (56));
+    scopeBox.setBounds (row1.removeFromLeft (120));
+    row1.removeFromLeft (8);
+    sourceCaption.setBounds (row1.removeFromLeft (118));
+    sourceBox.setBounds (row1.removeFromLeft (115));
+    row1.removeFromLeft (8);
+    rangesCaption.setBounds (row1.removeFromLeft (96));
+    rangesBox.setBounds (row1);
+    area.removeFromTop (6);
+
+    auto row2 = area.removeFromTop (26);
+    templateCaption.setBounds (row2.removeFromLeft (62));
+    templateBox.setBounds (row2.removeFromLeft (185));
+    row2.removeFromLeft (4);
+    saveTemplateButton.setBounds (row2.removeFromLeft (58));
+    row2.removeFromLeft (10);
+    wordsCaption.setBounds (row2.removeFromLeft (98));
+    wordsEditor.setBounds (row2.removeFromLeft (180));
+    row2.removeFromLeft (8);
+    clustersCaption.setBounds (row2.removeFromLeft (108));
+    clustersEditor.setBounds (row2.removeFromLeft (42));
+    row2.removeFromLeft (8);
+    takesCaption.setBounds (row2.removeFromLeft (68));
+    takesEditor.setBounds (row2.removeFromLeft (42));
     area.removeFromTop (4);
+
+    planInfo.setBounds (area.removeFromTop (22));
+    const auto scatterWidth = std::max (260, area.getWidth() * 46 / 100);
+    area.removeFromLeft (scatterWidth + 12);
+
+    auto actions = area.removeFromBottom (28);
+    area.removeFromBottom (6);
+    area.removeFromBottom (26); // rangeBarArea
+    area.removeFromBottom (6);
     list.setBounds (area);
+
+    const auto btnW = actions.getWidth() / 6;
+    for (auto* b : { &mergeButton, &splitButton, &renameButton, &orderButton, &excludeHitButton, &moveHitButton })
+        b->setBounds (actions.removeFromLeft (btnW).reduced (2, 0));
 }
 
 // =====================================================================================================================
@@ -1013,23 +2066,51 @@ ValidatePage::ValidatePage (ImportWizard& w)
     againButton.setTooltip (strings::tipRunAgain);
     recommendedButton.setTooltip (strings::tipApplyRecommended);
     showSoundButton.setTooltip (strings::tipShowSound);
+    groupByButton.setTooltip (strings::tipGroupBy);
+    groupByButton.setClickingTogglesState (true);
+    detailsButton.setTooltip (strings::tipTechDetails);
+    detailsButton.setClickingTogglesState (true);
     againButton.onClick = [this] { analyseAgain(); };
     recommendedButton.onClick = [this]
     {
         // GUI-59: the recommended fix for every warning; errors always need an explicit choice.
-        for (const auto& group : groups)
-            if (! group.error)
-                if (const auto* info = importer::findCheck (group.check); info != nullptr && ! info->actions.isEmpty())
-                    session.setFix (group.check, info->actions[0]);
+        juce::StringArray seen;
+        for (const auto& issue : lastOf (session).issues)
+        {
+            if (issue.severity == importer::Severity::error || seen.contains (issue.check))
+                continue;
+            seen.add (issue.check);
+            if (const auto* info = importer::findCheck (issue.check); info != nullptr && ! info->actions.isEmpty())
+                session.setFix (issue.check, info->actions[0]);
+        }
         analyseAgain();
+    };
+    groupByButton.onClick = [this]
+    {
+        groupBySound = groupByButton.getToggleState();
+        groupByButton.setButtonText (groupBySound ? strings::groupByCheck : strings::groupBySound);
+        refresh();
+    };
+    detailsButton.onClick = [this]
+    {
+        showDetails = detailsButton.getToggleState();
+        showGroup();
     };
     actionBox.onChange = [this]
     {
         const auto row = groupList.getSelectedRow();
         if (! juce::isPositiveAndBelow (row, static_cast<int> (groups.size())))
             return;
+        const auto& group = groups[static_cast<size_t> (row)];
+        juce::String targetCheck = group.check;
+        if (groupBySound && ! group.issues.empty())
+        {
+            const auto inst =
+                juce::jlimit (0, static_cast<int> (group.issues.size()) - 1, instanceList.getSelectedRow());
+            targetCheck = group.issues[static_cast<size_t> (inst)]->check;
+        }
         const auto index = actionBox.getSelectedId() - 2; // 1 = automatic (the profile's policy)
-        session.setFix (groups[static_cast<size_t> (row)].check,
+        session.setFix (targetCheck,
                         juce::isPositiveAndBelow (index, actions.size()) ? actions[index] : juce::String());
         analyseAgain();
     };
@@ -1042,20 +2123,27 @@ ValidatePage::ValidatePage (ImportWizard& w)
         const auto& issues = groups[static_cast<size_t> (row)].issues;
         if (issues.empty())
             return;
-        const auto* issue =
-            issues[static_cast<size_t> (juce::jlimit (0, static_cast<int> (issues.size()) - 1, instance))];
-        for (const auto& sound : lastOf (session).sounds)
-            if (sound.name == issue->sound || sound.id == issue->sound)
-            {
-                wizard.setReviewSound (sound.id);
-                wizard.showStep (ImportWizard::review); // GUI-54: an issue opens its sound in Review
-                return;
-            }
+        openSoundForIssue (
+            issues[static_cast<size_t> (juce::jlimit (0, static_cast<int> (issues.size()) - 1, instance))]);
     };
     for (juce::Component* c : std::initializer_list<juce::Component*> {
              &groupList, &instanceList, &checkTitle, &checkText, &actionCaption, &resultLabel, &actionBox, &againButton,
-             &recommendedButton, &showSoundButton })
+             &recommendedButton, &showSoundButton, &groupByButton, &detailsButton })
         addAndMakeVisible (c);
+    instanceList.setVisible (false);
+}
+
+void ValidatePage::openSoundForIssue (const importer::Issue* issue)
+{
+    if (issue == nullptr)
+        return;
+    for (const auto& sound : lastOf (session).sounds)
+        if (sound.name == issue->sound || sound.id == issue->sound)
+        {
+            wizard.setReviewSound (sound.id);
+            wizard.showStep (ImportWizard::review); // GUI-54: an issue opens its sound in Review
+            return;
+        }
 }
 
 void ValidatePage::entered()
@@ -1080,19 +2168,61 @@ void ValidatePage::refresh()
     if (session.hasResult())
     {
         const auto& issues = lastOf (session).issues;
-        for (const auto& info : importer::allChecks())
+        if (! groupBySound)
         {
-            Group group;
-            group.check = info.id;
+            juce::StringArray covered;
+            for (const auto& info : importer::allChecks())
+            {
+                covered.add (info.id);
+                Group group;
+                group.check = info.id;
+                for (const auto& issue : issues)
+                    if (issue.check == info.id)
+                    {
+                        group.issues.push_back (&issue);
+                        group.blocking = group.blocking || issue.isBlocking();
+                        group.error = group.error || issue.severity == importer::Severity::error;
+                    }
+                if (! group.issues.empty())
+                    groups.push_back (std::move (group));
+            }
             for (const auto& issue : issues)
-                if (issue.check == info.id)
+                if (! covered.contains (issue.check))
                 {
-                    group.issues.push_back (&issue);
-                    group.blocking = group.blocking || issue.isBlocking();
-                    group.error = group.error || issue.severity == importer::Severity::error;
+                    covered.add (issue.check);
+                    Group group;
+                    group.check = issue.check;
+                    for (const auto& other : issues)
+                        if (other.check == issue.check)
+                        {
+                            group.issues.push_back (&other);
+                            group.blocking = group.blocking || other.isBlocking();
+                            group.error = group.error || other.severity == importer::Severity::error;
+                        }
+                    if (! group.issues.empty())
+                        groups.push_back (std::move (group));
                 }
-            if (! group.issues.empty())
-                groups.push_back (std::move (group));
+        }
+        else
+        {
+            std::map<juce::String, size_t> indexBySound;
+            for (const auto& issue : issues)
+            {
+                const auto key = issue.sound.isNotEmpty() ? issue.sound : juce::String ("(library)");
+                auto it = indexBySound.find (key);
+                if (it == indexBySound.end())
+                {
+                    indexBySound[key] = groups.size();
+                    Group group;
+                    group.check = key;
+                    groups.push_back (std::move (group));
+                    it = indexBySound.find (key);
+                }
+                auto& group = groups[it->second];
+                group.issues.push_back (&issue);
+                group.blocking = group.blocking || issue.isBlocking();
+                group.error = group.error || issue.severity == importer::Severity::error;
+            }
         }
     }
     const auto& last = lastOf (session);
@@ -1107,7 +2237,7 @@ void ValidatePage::refresh()
                            last.error.isNotEmpty() || last.blockingIssues > 0 ? theme::error : theme::textSecondary);
     groupList.updateContent();
     groupList.repaint();
-    if (groupList.getSelectedRow() < 0 && ! groups.empty())
+    if (! groups.empty() && ! juce::isPositiveAndBelow (groupList.getSelectedRow(), static_cast<int> (groups.size())))
         groupList.selectRow (0);
     showGroup();
     wizard.updateButtons();
@@ -1123,24 +2253,52 @@ void ValidatePage::showGroup()
     const auto row = groupList.getSelectedRow();
     const auto valid = juce::isPositiveAndBelow (row, static_cast<int> (groups.size()));
     for (juce::Component* c : std::initializer_list<juce::Component*> { &checkTitle, &checkText, &actionCaption,
-                                                                        &actionBox, &instanceList, &showSoundButton })
+                                                                        &actionBox, &showSoundButton, &detailsButton })
         c->setVisible (valid);
+    instanceList.setVisible (valid && showDetails);
     if (! valid)
         return;
     const auto& group = groups[static_cast<size_t> (row)];
-    const auto* info = importer::findCheck (group.check);
-    checkTitle.setText (group.check + "  " + (info != nullptr ? info->title : juce::String()),
-                        juce::dontSendNotification);
-    checkText.setText (info != nullptr ? info->explanation : juce::String(), juce::dontSendNotification);
+    const auto activeCheck = groupBySound && ! group.issues.empty() ? group.issues.front()->check : group.check;
+    const auto* info = importer::findCheck (activeCheck);
+    if (! groupBySound)
+    {
+        checkTitle.setText (group.check + "  " + (info != nullptr ? info->title : juce::String()),
+                            juce::dontSendNotification);
+        juce::String summaryText = info != nullptr ? info->explanation : juce::String();
+        if (! showDetails && ! group.issues.empty())
+            summaryText << "\n"
+                        << juce::String (static_cast<int> (group.issues.size())) << " finding"
+                        << (group.issues.size() == 1 ? "" : "s") << "  (" << strings::techDetails
+                        << " to inspect per-file measurements)";
+        checkText.setText (summaryText, juce::dontSendNotification);
+    }
+    else
+    {
+        checkTitle.setText (group.check + "  (" + juce::String (static_cast<int> (group.issues.size())) + ")",
+                            juce::dontSendNotification);
+        juce::StringArray checksFound;
+        for (const auto* issue : group.issues)
+            checksFound.addIfNotAlreadyThere (issue->check);
+        juce::StringArray lines;
+        for (const auto& cid : checksFound)
+        {
+            const auto* ci = importer::findCheck (cid);
+            lines.add (cid + (ci != nullptr ? " - " + ci->title : juce::String()));
+        }
+        checkText.setText (lines.joinIntoString ("\n"), juce::dontSendNotification);
+    }
     actions = info != nullptr ? info->actions : juce::StringArray();
-    if (! group.error)
+    const bool activeIsError = info != nullptr && info->severity == importer::Severity::error;
+    if (! activeIsError)
         actions.addIfNotAlreadyThere ("acknowledge");
     actionBox.clear (juce::dontSendNotification);
-    actionBox.addItem (group.error ? juce::String ("-") : "Automatic (" + importer::describeAction (actions[0]) + ")",
+    actionBox.addItem (activeIsError || actions.isEmpty() ? juce::String ("-")
+                                                          : "Automatic (" + importer::describeAction (actions[0]) + ")",
                        1);
     for (int i = 0; i < actions.size(); ++i)
         actionBox.addItem (importer::describeAction (actions[i]) + (i == 0 ? " (recommended)" : ""), i + 2);
-    const auto fix = session.profile.fixes.find (group.check);
+    const auto fix = session.profile.fixes.find (activeCheck);
     actionBox.setSelectedId (fix != session.profile.fixes.end() ? std::max (1, actions.indexOf (fix->second) + 2) : 1,
                              juce::dontSendNotification);
     instanceList.updateContent();
@@ -1188,17 +2346,33 @@ void ValidatePage::paintListBoxItem (int row, juce::Graphics& g, int width, int 
     // Severity: red = needs a decision, yellow = warning, green = resolved (GUI-54).
     g.setColour (group.blocking ? theme::error : (group.error ? theme::meterGreen : theme::warning));
     g.fillEllipse (8.0f, static_cast<float> (height) * 0.5f - 5.0f, 10.0f, 10.0f);
-    const auto* info = importer::findCheck (group.check);
     g.setColour (theme::textPrimary);
     g.setFont (theme::font (theme::textBody, true));
-    g.drawText (group.check + "  " + (info != nullptr ? info->title : juce::String()) + "  (" +
-                    juce::String (static_cast<int> (group.issues.size())) + ")",
-                26, 2, width - 30, height / 2, juce::Justification::centredLeft, true);
-    g.setColour (theme::textSecondary);
-    g.setFont (theme::font (theme::textSmall));
-    const auto action = group.issues.front()->action;
-    g.drawText (action.isNotEmpty() ? importer::describeAction (action) : juce::String (strings::tipIssueAction) + "?",
-                26, height / 2, width - 30, height / 2 - 2, juce::Justification::centredLeft, true);
+    if (! groupBySound)
+    {
+        const auto* info = importer::findCheck (group.check);
+        g.drawText (group.check + "  " + (info != nullptr ? info->title : juce::String()) + "  (" +
+                        juce::String (static_cast<int> (group.issues.size())) + ")",
+                    26, 2, width - 30, height / 2, juce::Justification::centredLeft, true);
+        g.setColour (theme::textSecondary);
+        g.setFont (theme::font (theme::textSmall));
+        const auto action = group.issues.front()->action;
+        g.drawText (action.isNotEmpty() ? importer::describeAction (action)
+                                        : juce::String (strings::tipIssueAction) + "?",
+                    26, height / 2, width - 30, height / 2 - 2, juce::Justification::centredLeft, true);
+    }
+    else
+    {
+        g.drawText (group.check + "  (" + juce::String (static_cast<int> (group.issues.size())) + ")", 26, 2,
+                    width - 30, height / 2, juce::Justification::centredLeft, true);
+        juce::StringArray checksFound;
+        for (const auto* issue : group.issues)
+            checksFound.addIfNotAlreadyThere (issue->check);
+        g.setColour (theme::textSecondary);
+        g.setFont (theme::font (theme::textSmall));
+        g.drawText (checksFound.joinIntoString (", "), 26, height / 2, width - 30, height / 2 - 2,
+                    juce::Justification::centredLeft, true);
+    }
 }
 
 int ValidatePage::InstanceModel::getNumRows()
@@ -1221,6 +2395,8 @@ void ValidatePage::InstanceModel::paintListBoxItem (int row, juce::Graphics& g, 
     if (selected)
         g.fillAll (theme::accent.withAlpha (0.2f));
     juce::StringArray where;
+    if (page.groupBySound)
+        where.add (issue.check);
     for (const auto& part :
          { issue.sound, issue.layer >= 0 ? "L" + juce::String (issue.layer + 1) : juce::String(),
            issue.rr >= 0 ? "RR" + juce::String (issue.rr + 1) : juce::String(), issue.mic, issue.file })
@@ -1232,24 +2408,38 @@ void ValidatePage::InstanceModel::paintListBoxItem (int row, juce::Graphics& g, 
                 height, juce::Justification::centredLeft, true);
 }
 
+void ValidatePage::InstanceModel::listBoxItemDoubleClicked (int row, const juce::MouseEvent&)
+{
+    const auto group = page.groupList.getSelectedRow();
+    if (! juce::isPositiveAndBelow (group, static_cast<int> (page.groups.size())))
+        return;
+    const auto& issues = page.groups[static_cast<size_t> (group)].issues;
+    if (juce::isPositiveAndBelow (row, static_cast<int> (issues.size())))
+        page.openSoundForIssue (issues[static_cast<size_t> (row)]);
+}
+
 void ValidatePage::resized()
 {
     auto area = getLocalBounds();
     auto top = area.removeFromTop (28);
-    againButton.setBounds (top.removeFromLeft (130));
-    top.removeFromLeft (8);
-    recommendedButton.setBounds (top.removeFromLeft (200));
-    top.removeFromLeft (12);
+    againButton.setBounds (top.removeFromLeft (115));
+    top.removeFromLeft (6);
+    recommendedButton.setBounds (top.removeFromLeft (185));
+    top.removeFromLeft (6);
+    groupByButton.setBounds (top.removeFromLeft (90));
+    top.removeFromLeft (10);
     resultLabel.setBounds (top);
     area.removeFromTop (8);
-    groupList.setBounds (area.removeFromLeft (std::min (440, area.getWidth() / 2)));
+    groupList.setBounds (area.removeFromLeft (std::min (420, area.getWidth() * 44 / 100)));
     area.removeFromLeft (16);
     checkTitle.setBounds (area.removeFromTop (26));
-    checkText.setBounds (area.removeFromTop (60));
+    checkText.setBounds (area.removeFromTop (64));
     auto action = area.removeFromTop (26);
-    actionCaption.setBounds (action.removeFromLeft (140));
-    showSoundButton.setBounds (action.removeFromRight (120));
-    action.removeFromRight (8);
+    actionCaption.setBounds (action.removeFromLeft (120));
+    detailsButton.setBounds (action.removeFromRight (126));
+    action.removeFromRight (6);
+    showSoundButton.setBounds (action.removeFromRight (96));
+    action.removeFromRight (6);
     actionBox.setBounds (action);
     area.removeFromTop (8);
     instanceList.setBounds (area);
@@ -1345,9 +2535,22 @@ void AnalysePage::resized()
 }
 
 // =====================================================================================================================
-// 7. Review (GUI-55): listen per hit and mic, overlay of the mics, edit trim / offset / polarity.
+// 7. Review (GUI-55, MIC-11): Sound x Mic matrix, listen per hit and mic, overlay of the mics,
+//    edit per-mic trim / offset / polarity / confidence and per-hit corrections.
 namespace
 {
+int reviewMatrixColWidth (int totalWidth, int numMics)
+{
+    if (numMics <= 0)
+        return 0;
+    return juce::jlimit (14, 24, (totalWidth - 116) / numMics);
+}
+
+int reviewMatrixNameWidth (int totalWidth, int numMics)
+{
+    return std::max (80, totalWidth - numMics * reviewMatrixColWidth (totalWidth, numMics) - 6);
+}
+
 class ReviewMicRow final : public juce::Component
 {
 public:
@@ -1355,6 +2558,7 @@ public:
                   int micIndex, std::function<void (int solo)> play, std::function<void()> changed)
         : trim (ValueControl::Style::bar)
         , offset (ValueControl::Style::bar)
+        , confidence (ValueControl::Style::bar)
     {
         const auto& cal = sound.calibration.at (mic.id);
         auto overrideOf = [&s, id = sound.id] (const juce::String& path, float fallback)
@@ -1383,6 +2587,7 @@ public:
         trim.setSource (std::make_unique<FunctionSource> (std::move (trimSpec)));
         trim.setLabel (strings::trimLabel);
         trim.setTooltip (strings::tipReviewTrim);
+
         FunctionSource::Spec offsetSpec;
         offsetSpec.name = strings::offsetLabel;
         offsetSpec.range = { -480.0f, 480.0f, 0.01f };
@@ -1398,6 +2603,23 @@ public:
         offset.setSource (std::make_unique<FunctionSource> (std::move (offsetSpec)));
         offset.setLabel (strings::offsetLabel);
         offset.setTooltip (strings::tipReviewOffset);
+
+        FunctionSource::Spec confSpec;
+        confSpec.name = strings::confidence;
+        confSpec.range = { 0.0f, 1.0f, 0.01f };
+        confSpec.defaultValue = cal.alignConfidence;
+        confSpec.get = [overrideOf, base, value = cal.alignConfidence]
+        { return overrideOf (base + "alignConfidence", value); };
+        confSpec.set = [&s, id = sound.id, base, changed] (float v)
+        {
+            s.setOverride (id, base + "alignConfidence", static_cast<double> (v));
+            changed();
+        };
+        confSpec.toText = [] (float v) { return juce::String (v, 2); };
+        confidence.setSource (std::make_unique<FunctionSource> (std::move (confSpec)));
+        confidence.setLabel ("Conf");
+        confidence.setTooltip (strings::tipReviewConfidence);
+
         polarity.setButtonText (strings::polarityShort);
         polarity.setClickingTogglesState (true);
         polarity.setToggleState (overrideOf (base + "polarity", static_cast<float> (cal.polarity)) < 0.0f,
@@ -1411,21 +2633,19 @@ public:
         solo.setButtonText (strings::play);
         solo.setTooltip (strings::tipPlayHit);
         solo.onClick = [play, micIndex] { play (micIndex); };
-        confidence.setText (juce::String (cal.alignConfidence, 2), juce::dontSendNotification);
-        styleCaption (confidence, theme::textSmall);
-        confidence.setTooltip (strings::confidence);
         for (juce::Component* c :
-             std::initializer_list<juce::Component*> { &label, &trim, &offset, &polarity, &solo, &confidence })
+             std::initializer_list<juce::Component*> { &label, &trim, &offset, &confidence, &polarity, &solo })
             addAndMakeVisible (c);
     }
     void resized() override
     {
         auto r = getLocalBounds().reduced (0, 2);
-        label.setBounds (r.removeFromLeft (140));
-        solo.setBounds (r.removeFromRight (50));
+        label.setBounds (r.removeFromLeft (124));
+        solo.setBounds (r.removeFromRight (46));
         r.removeFromRight (4);
-        confidence.setBounds (r.removeFromRight (40));
-        polarity.setBounds (r.removeFromRight (30));
+        polarity.setBounds (r.removeFromRight (28));
+        r.removeFromRight (4);
+        confidence.setBounds (r.removeFromRight (76));
         r.removeFromRight (4);
         const auto half = r.getWidth() / 2;
         trim.setBounds (r.removeFromLeft (half).reduced (2, 0));
@@ -1433,8 +2653,8 @@ public:
     }
 
 private:
-    juce::Label label, confidence;
-    ValueControl trim, offset;
+    juce::Label label;
+    ValueControl trim, offset, confidence;
     juce::TextButton polarity, solo;
 };
 } // namespace
@@ -1445,8 +2665,22 @@ ReviewPage::ReviewPage (ImportWizard& w)
     list.setModel (this);
     list.setRowHeight (22);
     list.setTitle (strings::soundsLabel);
+    matrixHeader.setInterceptsMouseClicks (false, false);
     soundTitle.setFont (theme::font (theme::textLarge, true));
     styleCaption (soundInfo, theme::textSmall);
+    caption (hitCorrLabel, strings::hitCorrectionTitle);
+    hitCorrMicBox.setTooltip (strings::tipHitCorrection);
+    hitCorrMicBox.setTitle (strings::hitCorrectionTitle);
+    hitCorrMicBox.onChange = [this] { refreshHitCorrection(); };
+    hitCorrOffset.setLabel (strings::hitOffsetLabel);
+    hitCorrOffset.setTooltip (strings::tipHitCorrection);
+    hitCorrGain.setLabel (strings::hitGainLabel);
+    hitCorrGain.setTooltip (strings::tipHitCorrection);
+    hitCorrDc.setLabel (strings::hitDcLabel);
+    hitCorrDc.setTooltip (strings::tipHitCorrection);
+    hitCorrPolarity.setClickingTogglesState (true);
+    hitCorrPolarity.setTooltip (strings::tipReviewPolarity);
+
     layerBox.setTooltip (strings::tipAlignLayer);
     layerBox.setTitle (strings::layer);
     takeBox.setTooltip (strings::tipAlignTake);
@@ -1461,9 +2695,14 @@ ReviewPage::ReviewPage (ImportWizard& w)
                     takeBox.addItem (strings::take + juce::String (" ") + juce::String (static_cast<int> (r) + 1),
                                      static_cast<int> (r) + 1);
         takeBox.setSelectedId (1, juce::dontSendNotification);
+        refreshHitCorrection();
         repaint();
     };
-    takeBox.onChange = [this] { repaint(); };
+    takeBox.onChange = [this]
+    {
+        refreshHitCorrection();
+        repaint();
+    };
     playButton.setTooltip (strings::tipPlayHit);
     playButton.onClick = [this]
     {
@@ -1477,10 +2716,12 @@ ReviewPage::ReviewPage (ImportWizard& w)
         if (const auto* s = current())
             session.clearOverrides (s->id);
         rebuildMics();
+        refreshHitCorrection();
         load();
     };
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &list, &soundTitle, &soundInfo, &layerBox,
-                                                                        &takeBox, &playButton, &resetButton })
+    for (juce::Component* c : std::initializer_list<juce::Component*> {
+             &list, &matrixHeader, &soundTitle, &soundInfo, &layerBox, &takeBox, &playButton, &resetButton,
+             &hitCorrLabel, &hitCorrMicBox, &hitCorrOffset, &hitCorrGain, &hitCorrDc, &hitCorrPolarity })
         addAndMakeVisible (c);
 }
 
@@ -1499,11 +2740,13 @@ void ReviewPage::entered()
             row = static_cast<int> (i);
     if (! sounds.empty())
         list.selectRow (row);
+    repaint();
 }
 
 void ReviewPage::refresh()
 {
     list.updateContent();
+    repaint();
 }
 
 const library::SoundDefinition* ReviewPage::current() const
@@ -1528,6 +2771,16 @@ void ReviewPage::selectedRowsChanged (int)
                            juce::String (takes) + " hits   " + strings::availability + ": " +
                            s->mics.joinIntoString (" "),
                        juce::dontSendNotification);
+    hitCorrMicBox.clear (juce::dontSendNotification);
+    const auto& lib = lastOf (session).library;
+    for (int m = 0; m < s->mics.size(); ++m)
+    {
+        const auto* micDef = lib.findMic (s->mics[m]);
+        hitCorrMicBox.addItem (micDef != nullptr ? micDef->shortName : s->mics[m], m + 1);
+    }
+    if (s->mics.size() > 0)
+        hitCorrMicBox.setSelectedId (1, juce::dontSendNotification);
+
     layerBox.clear (juce::dontSendNotification);
     for (size_t l = 0; l < s->layers.size(); ++l)
         layerBox.addItem ("L" + juce::String (static_cast<int> (l) + 1) + " " + s->layers[l].name + "  (" +
@@ -1535,6 +2788,7 @@ void ReviewPage::selectedRowsChanged (int)
                           static_cast<int> (l) + 1);
     layerBox.setSelectedId (static_cast<int> (s->layers.size()), juce::sendNotificationSync); // the loudest
     rebuildMics();
+    refreshHitCorrection();
     load();
 }
 
@@ -1572,6 +2826,96 @@ void ReviewPage::rebuildMics()
         ++index;
     }
     resized();
+}
+
+void ReviewPage::refreshHitCorrection()
+{
+    const auto* s = current();
+    const auto l = layerBox.getSelectedId() - 1;
+    const auto r = takeBox.getSelectedId() - 1;
+    const auto m = hitCorrMicBox.getSelectedId() - 1;
+    const bool valid = s != nullptr && juce::isPositiveAndBelow (l, static_cast<int> (s->layers.size())) &&
+                       juce::isPositiveAndBelow (r, static_cast<int> (s->layers[static_cast<size_t> (l)].rr.size())) &&
+                       juce::isPositiveAndBelow (m, s->mics.size());
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &hitCorrMicBox, &hitCorrOffset, &hitCorrGain,
+                                                                        &hitCorrDc, &hitCorrPolarity })
+        c->setEnabled (valid);
+    if (! valid)
+        return;
+
+    const auto micId = s->mics[m];
+    const auto& hit = s->layers[static_cast<size_t> (l)].rr[static_cast<size_t> (r)];
+    library::HitCorrection baseline;
+    if (const auto it = hit.corrections.find (micId); it != hit.corrections.end())
+        baseline = it->second;
+
+    const auto soundId = s->id;
+    const auto base = "layers/" + juce::String (l) + "/rr/" + juce::String (r) + "/corrections/" + micId + "/";
+    auto overrideOf = [this, soundId] (const juce::String& path, float fallback) -> float
+    {
+        const auto it = session.overrides.find (soundId);
+        if (it == session.overrides.end())
+            return fallback;
+        const auto v = it->second.getProperty (juce::Identifier (path), {});
+        return v.isVoid() ? fallback : static_cast<float> (v);
+    };
+    auto changed = [safe = juce::Component::SafePointer<ReviewPage> (this)]
+    {
+        if (safe != nullptr)
+            safe->load();
+    };
+
+    FunctionSource::Spec offSpec;
+    offSpec.name = strings::hitOffsetLabel;
+    offSpec.range = { -480.0f, 480.0f, 0.1f };
+    offSpec.defaultValue = static_cast<float> (baseline.startOffset);
+    offSpec.get = [overrideOf, base, value = static_cast<float> (baseline.startOffset)]
+    { return overrideOf (base + "startOffset", value); };
+    offSpec.set = [this, soundId, base, changed] (float v)
+    {
+        session.setOverride (soundId, base + "startOffset", static_cast<double> (v));
+        session.setOverride (soundId, base + "by", juce::String ("user"));
+        changed();
+    };
+    offSpec.toText = [] (float v) { return juce::String (v, 1) + " smp"; };
+    hitCorrOffset.setSource (std::make_unique<FunctionSource> (std::move (offSpec)));
+
+    FunctionSource::Spec gainSpec;
+    gainSpec.name = strings::hitGainLabel;
+    gainSpec.range = { -12.0f, 12.0f, 0.1f };
+    gainSpec.defaultValue = baseline.gainDb;
+    gainSpec.get = [overrideOf, base, value = baseline.gainDb] { return overrideOf (base + "gainDb", value); };
+    gainSpec.set = [this, soundId, base, changed] (float v)
+    {
+        session.setOverride (soundId, base + "gainDb", static_cast<double> (v));
+        session.setOverride (soundId, base + "by", juce::String ("user"));
+        changed();
+    };
+    gainSpec.toText = [] (float v) { return juce::String (v, 1) + " dB"; };
+    hitCorrGain.setSource (std::make_unique<FunctionSource> (std::move (gainSpec)));
+
+    FunctionSource::Spec dcSpec;
+    dcSpec.name = strings::hitDcLabel;
+    dcSpec.range = { -0.5f, 0.5f, 0.001f };
+    dcSpec.defaultValue = baseline.dc;
+    dcSpec.get = [overrideOf, base, value = baseline.dc] { return overrideOf (base + "dc", value); };
+    dcSpec.set = [this, soundId, base, changed] (float v)
+    {
+        session.setOverride (soundId, base + "dc", static_cast<double> (v));
+        session.setOverride (soundId, base + "by", juce::String ("user"));
+        changed();
+    };
+    dcSpec.toText = [] (float v) { return juce::String (v, 3); };
+    hitCorrDc.setSource (std::make_unique<FunctionSource> (std::move (dcSpec)));
+
+    hitCorrPolarity.setToggleState (overrideOf (base + "polarity", static_cast<float> (baseline.polarity)) < 0.0f,
+                                    juce::dontSendNotification);
+    hitCorrPolarity.onClick = [this, soundId, base, changed]
+    {
+        session.setOverride (soundId, base + "polarity", hitCorrPolarity.getToggleState() ? -1 : 1);
+        session.setOverride (soundId, base + "by", juce::String ("user"));
+        changed();
+    };
 }
 
 void ReviewPage::load()
@@ -1614,26 +2958,77 @@ int ReviewPage::getNumRows()
 
 void ReviewPage::paintListBoxItem (int row, juce::Graphics& g, int width, int height, bool selected)
 {
-    const auto& sounds = lastOf (session).sounds;
+    const auto& last = lastOf (session);
+    const auto& sounds = last.sounds;
     if (! juce::isPositiveAndBelow (row, static_cast<int> (sounds.size())))
         return;
     if (selected)
         g.fillAll (theme::accent.withAlpha (0.25f));
     const auto& s = sounds[static_cast<size_t> (row)];
+    const auto numMics = static_cast<int> (last.library.mics.size());
+    const auto nameW = reviewMatrixNameWidth (width, numMics);
+    const auto colW = reviewMatrixColWidth (width, numMics);
+
     g.setColour (session.overrides.count (s.id) > 0 ? theme::accent : theme::textPrimary);
     g.setFont (theme::font (theme::textBody));
-    g.drawText (s.name, 6, 0, width - 8, height, juce::Justification::centredLeft, true);
+    g.drawText (s.name, 6, 0, nameW - 8, height, juce::Justification::centredLeft, true);
+
+    // Sound x Mic availability matrix dots (MIC-11 / GUI-55).
+    for (int m = 0; m < numMics; ++m)
+    {
+        const auto& mic = last.library.mics[static_cast<size_t> (m)];
+        const auto cx = static_cast<float> (nameW + m * colW + colW / 2);
+        const auto cy = static_cast<float> (height) * 0.5f;
+        if (s.mics.contains (mic.id))
+        {
+            const auto col =
+                ! mic.colour.isTransparent() ? mic.colour : theme::micFallback[static_cast<size_t> (m) % 8];
+            g.setColour (col);
+            g.fillEllipse (cx - 3.5f, cy - 3.5f, 7.0f, 7.0f);
+        }
+        else
+        {
+            g.setColour (theme::textSecondary.withAlpha (0.4f));
+            g.drawHorizontalLine (juce::roundToInt (cy), cx - 3.0f, cx + 3.0f);
+        }
+    }
 }
 
 juce::Rectangle<int> ReviewPage::waveArea() const
 {
-    auto area = getLocalBounds().withTrimmedLeft (236);
-    area.removeFromTop (26 + 18 + 32 + static_cast<int> (micRows.size()) * 30 + 8);
+    auto area = getLocalBounds().withTrimmedLeft (276);
+    area.removeFromTop (26 + 18 + 32 + static_cast<int> (micRows.size()) * 30 + 38);
     return area;
 }
 
 void ReviewPage::paint (juce::Graphics& g)
 {
+    // Sound x Mic matrix column header (MIC-11).
+    if (session.hasResult())
+    {
+        const auto hdr = matrixHeader.getBounds();
+        const auto& mics = lastOf (session).library.mics;
+        const auto numMics = static_cast<int> (mics.size());
+        const auto nameW = reviewMatrixNameWidth (hdr.getWidth(), numMics);
+        const auto colW = reviewMatrixColWidth (hdr.getWidth(), numMics);
+        g.setColour (theme::textSecondary);
+        g.setFont (theme::font (theme::textSmall, true));
+        g.drawText (strings::soundsLabel, hdr.getX() + 6, hdr.getY(), nameW - 8, hdr.getHeight(),
+                    juce::Justification::centredLeft);
+        for (int m = 0; m < numMics; ++m)
+        {
+            const auto& mic = mics[static_cast<size_t> (m)];
+            const auto col =
+                ! mic.colour.isTransparent() ? mic.colour : theme::micFallback[static_cast<size_t> (m) % 8];
+            g.setColour (col);
+            g.drawText (mic.shortName.substring (0, 3), hdr.getX() + nameW + m * colW, hdr.getY(), colW,
+                        hdr.getHeight(), juce::Justification::centred, false);
+        }
+        g.setColour (theme::line);
+        g.drawHorizontalLine (hdr.getBottom() - 1, static_cast<float> (hdr.getX()),
+                              static_cast<float> (hdr.getRight()));
+    }
+
     // Overlay of the first 30 ms after the onset of every mic, as the engine plays them (GUI-55, Align-view style).
     const auto area = waveArea();
     g.setColour (theme::bg0);
@@ -1654,8 +3049,7 @@ void ReviewPage::paint (juce::Graphics& g)
     float peak = 1.0e-6f;
     for (size_t m = 0; m < loaded->mics.size(); ++m)
         if (hit.mics[m].present)
-            peak = std::max (peak, hit.mics[m].audio.getMagnitude (0, hit.mics[m].audio.getNumSamples()) *
-                                       loaded->mics[m].trimGain);
+            peak = std::max (peak, hit.mics[m].peakMagnitude() * loaded->mics[m].trimGain);
     const auto mid = static_cast<float> (area.getCentreY());
     const auto half = static_cast<float> (area.getHeight()) * 0.45f;
     for (size_t m = 0; m < loaded->mics.size(); ++m)
@@ -1672,7 +3066,7 @@ void ReviewPage::paint (juce::Graphics& g)
         {
             const auto position = origin + window * x / area.getWidth();
             const auto i = static_cast<juce::int64> (std::floor (position));
-            const auto v = i >= 0 && i < mic.length ? mic.channel (0)[i] * gain : 0.0f;
+            const auto v = i >= 0 && i < mic.length ? mic.sample (0, i) * gain : 0.0f;
             const auto p =
                 juce::Point<float> (static_cast<float> (area.getX() + x), mid - juce::jlimit (-1.0f, 1.0f, v) * half);
             if (x == 0)
@@ -1694,19 +3088,32 @@ void ReviewPage::paint (juce::Graphics& g)
 void ReviewPage::resized()
 {
     auto area = getLocalBounds();
-    list.setBounds (area.removeFromLeft (220));
+    auto left = area.removeFromLeft (260);
+    matrixHeader.setBounds (left.removeFromTop (22));
+    list.setBounds (left);
     area.removeFromLeft (16);
     soundTitle.setBounds (area.removeFromTop (26));
     soundInfo.setBounds (area.removeFromTop (18));
     auto controls = area.removeFromTop (32).reduced (0, 3);
     layerBox.setBounds (controls.removeFromLeft (200));
     controls.removeFromLeft (6);
-    takeBox.setBounds (controls.removeFromLeft (100));
+    takeBox.setBounds (controls.removeFromLeft (96));
     controls.removeFromLeft (6);
-    playButton.setBounds (controls.removeFromLeft (90));
-    resetButton.setBounds (controls.removeFromRight (150));
+    playButton.setBounds (controls.removeFromLeft (86));
+    resetButton.setBounds (controls.removeFromRight (146));
     for (auto& row : micRows)
         row->setBounds (area.removeFromTop (30));
+    area.removeFromTop (4);
+    auto corr = area.removeFromTop (28).reduced (0, 2);
+    hitCorrLabel.setBounds (corr.removeFromLeft (98));
+    hitCorrMicBox.setBounds (corr.removeFromLeft (82));
+    corr.removeFromLeft (6);
+    hitCorrPolarity.setBounds (corr.removeFromRight (28));
+    corr.removeFromRight (6);
+    const auto third = corr.getWidth() / 3;
+    hitCorrOffset.setBounds (corr.removeFromLeft (third).reduced (2, 0));
+    hitCorrGain.setBounds (corr.removeFromLeft (third).reduced (2, 0));
+    hitCorrDc.setBounds (corr.reduced (2, 0));
 }
 
 // =====================================================================================================================
@@ -1806,6 +3213,20 @@ void WritePage::refresh()
                                "     " + strings::ramEstimate +
                                juce::File::descriptionOfSizeInBytes (session.estimateRamBytes()),
                            juce::dontSendNotification);
+    // MEM-13: suggest 48 kHz consolidation when sources are 96/192 kHz.
+    bool highRateSource = false;
+    for (const auto& f : session.getFiles())
+        if (f.header.sampleRate > 48000.5)
+        {
+            highRateSource = true;
+            break;
+        }
+    const bool suggestConsolidate48k = highRateSource && (! consolidate || session.profile.targetSampleRate <= 0.0 ||
+                                                          session.profile.targetSampleRate > 48000.5);
+    formatLabel.setText (suggestConsolidate48k ? juce::String (strings::highRateHint)
+                                               : juce::String (strings::formatNote),
+                         juce::dontSendNotification);
+    formatLabel.setColour (juce::Label::textColourId, suggestConsolidate48k ? theme::warning : theme::textSecondary);
 }
 
 void WritePage::start()

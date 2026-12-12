@@ -1,6 +1,10 @@
 #include "import/ImportSession.h"
 
 #include "BuildInfo.h"
+#include "dsp/AnalysisDsp.h"
+#include "import/HitAnalyzer.h"
+
+#include <cmath>
 
 namespace drumblend::importer
 {
@@ -80,6 +84,8 @@ juce::Result ImportSession::scan (bool detect, std::atomic<bool>* cancel)
     }
     files = std::move (result.audioFiles);
     unsupported = std::move (result.unsupported);
+    hitLoudnessByKey.clear();
+    loudnessMeasured = false;
     hasLast = false;
     if (files.empty())
         return juce::Result::fail ("No WAV, AIFF or FLAC files found in " + sourceFolder.getFullPathName());
@@ -115,6 +121,8 @@ juce::Result ImportSession::setPattern (const juce::String& pattern)
         return r;
     compiled = p;
     profile.pattern = pattern;
+    hitLoudnessByKey.clear();
+    loudnessMeasured = false;
     hasLast = false;
     return juce::Result::ok();
 }
@@ -166,6 +174,8 @@ void ImportSession::assign (const juce::StringArray& stems, const ParsedName& fi
                 *target = value;
         assignments[stem] = base;
     }
+    hitLoudnessByKey.clear();
+    loudnessMeasured = false;
     hasLast = false;
 }
 
@@ -173,6 +183,8 @@ void ImportSession::unassign (const juce::StringArray& stems)
 {
     for (const auto& stem : stems)
         assignments.erase (stem);
+    hitLoudnessByKey.clear();
+    loudnessMeasured = false;
     hasLast = false;
 }
 
@@ -198,6 +210,8 @@ std::vector<MicCandidate> ImportSession::micCandidates() const
 void ImportSession::suggestMics()
 {
     profile.micSetup = suggestMicSetup (micCandidates());
+    hitLoudnessByKey.clear();
+    loudnessMeasured = false;
     hasLast = false;
 }
 
@@ -206,6 +220,134 @@ juce::Result ImportSession::plan (ImportPlan& result) const
     if (! compiled.isValid())
         return juce::Result::fail ("No naming pattern yet");
     return buildPlan (files, compiled, profile.micSetup, profile.layerSetup, result, &assignments);
+}
+
+juce::Result ImportSession::measureLoudness (ProgressCallback progress, std::atomic<bool>* cancel)
+{
+    ImportPlan base;
+    if (auto r = plan (base); r.failed())
+        return r;
+
+    auto pickMic = [&] (const PlanHit& hit) -> juce::String
+    {
+        if (profile.micSetup.referenceMic.isNotEmpty() && profile.micSetup.referenceMic != "auto" &&
+            hit.hasMic (profile.micSetup.referenceMic))
+            return profile.micSetup.referenceMic;
+        for (const auto& mic : profile.micSetup.mics)
+            if (mic.include && mic.kind == library::MicKind::close && hit.hasMic (mic.id))
+                return mic.id;
+        for (const auto& mic : profile.micSetup.mics)
+            if (mic.include && hit.hasMic (mic.id))
+                return mic.id;
+        return {};
+    };
+
+    const auto total = static_cast<int> (base.hits.size());
+    std::vector<float> values (base.hits.size(), -120.0f);
+    std::atomic<int> done { 0 };
+    {
+        const auto threads = std::max (1, juce::SystemStats::getNumCpus() - 2);
+        juce::ThreadPool pool (juce::ThreadPoolOptions {}
+                                   .withThreadName ("DrumBlend loudness")
+                                   .withNumberOfThreads (threads)
+                                   .withDesiredThreadPriority (juce::Thread::Priority::low));
+        for (size_t h = 0; h < base.hits.size(); ++h)
+            pool.addJob (
+                [&, h]
+                {
+                    if (cancel == nullptr || ! cancel->load())
+                    {
+                        const auto& hit = base.hits[h];
+                        const auto micId = pickMic (hit);
+                        if (micId.isNotEmpty())
+                        {
+                            juce::AudioFormatManager formats;
+                            registerImportFormats (formats);
+                            juce::AudioBuffer<float> audio;
+                            double rate = 0.0;
+                            if (loadMicAudio (hit.mics.at (micId), files, formats, audio, rate).wasOk() && rate > 0.0)
+                            {
+                                const auto onset = dsp::detectOnset (audio, rate);
+                                const auto window = static_cast<int> (std::llround (0.3 * rate));
+                                values[h] = dsp::kWeightedLoudness (audio, rate, onset, window);
+                            }
+                        }
+                    }
+                    ++done;
+                });
+        while (done.load() < total)
+        {
+            if (progress)
+                progress ({ "Measuring loudness", done.load(), total });
+            juce::Thread::sleep (20);
+        }
+        if (progress)
+            progress ({ "Measuring loudness", total, total });
+    }
+    if (cancel != nullptr && cancel->load())
+        return juce::Result::fail ("Cancelled");
+
+    hitLoudnessByKey.clear();
+    for (size_t h = 0; h < base.hits.size(); ++h)
+        if (base.hits[h].key.isNotEmpty())
+            hitLoudnessByKey[base.hits[h].key] = values[h];
+    loudnessMeasured = true;
+    return juce::Result::ok();
+}
+
+juce::Result ImportSession::planWithLoudness (ImportPlan& result, std::vector<float>& loudnessOut) const
+{
+    if (auto r = plan (result); r.failed())
+        return r;
+    loudnessOut.assign (result.hits.size(), -120.0f);
+    if (loudnessMeasured)
+    {
+        for (size_t h = 0; h < result.hits.size(); ++h)
+            if (const auto it = hitLoudnessByKey.find (result.hits[h].key); it != hitLoudnessByKey.end())
+                loudnessOut[h] = it->second;
+        applyLayerOverrides (result, loudnessOut, profile.layerSetup);
+    }
+    else
+    {
+        applyLayerOverrides (result, {}, profile.layerSetup);
+    }
+    return juce::Result::ok();
+}
+
+void ImportSession::applyLayerTemplate (const LayerTemplate& tmpl, const juce::String& categoryFilter)
+{
+    ImportPlan current;
+    const auto hasPlan = plan (current).wasOk();
+    if (categoryFilter.isEmpty())
+    {
+        auto& setup = profile.layerSetup;
+        setup.source = tmpl.source;
+        setup.clusterCount = tmpl.clusterCount;
+        setup.rangeStrategy = tmpl.rangeStrategy;
+        setup.maxRoundRobins = juce::jlimit (1, library::maxRoundRobins, tmpl.maxRoundRobins);
+        if (! tmpl.dynamicNames.empty())
+            setup.dynamicNames = tmpl.dynamicNames;
+        setup.soundOverrides.clear();
+        if (! tmpl.layerNames.empty() && hasPlan)
+            for (const auto& s : current.sounds)
+                setup.soundOverrides[s.id].layerNames = tmpl.layerNames;
+    }
+    else if (hasPlan)
+    {
+        for (const auto& s : current.sounds)
+            if (s.category.equalsIgnoreCase (categoryFilter))
+            {
+                auto& ov = profile.layerSetup.soundOverrides[s.id];
+                ov.source = tmpl.source;
+                ov.clusterCount = tmpl.clusterCount;
+                ov.loudnessBoundaries.clear();
+                ov.hitLayerOverride.clear();
+                ov.rangeStrategy = tmpl.rangeStrategy;
+                ov.customRanges.clear();
+                ov.layerNames = tmpl.layerNames;
+            }
+    }
+    hasLast = false;
 }
 
 ImportRequest ImportSession::makeRequest (bool dryRun) const
@@ -312,6 +454,8 @@ juce::Result ImportSession::fromVar (const juce::var& data)
     if (const auto* ov = data.getProperty ("overrides", {}).getDynamicObject())
         for (const auto& property : ov->getProperties())
             overrides[property.name.toString()] = property.value;
+    hitLoudnessByKey.clear();
+    loudnessMeasured = false;
     hasLast = false;
     return juce::Result::ok();
 }

@@ -28,9 +28,11 @@ Usage:
   drumblend-import detect   <source-folder> [--write-profile <file.dbimport>]
   drumblend-import validate <source-folder> [options]
   drumblend-import import   <source-folder> --out <library-folder> [options]
+  drumblend-import --profile <file.dbimport> --source <dir> --out <library-folder> [options]
   drumblend-import demo     <output-folder> [--break <name>] [--rate <hz>]
 
 Options:
+  --source <dir>              source recordings folder (alternative to positional <source-folder>)
   --profile <file>            import profile (.dbimport); without one, the naming is auto-detected
   --pattern "<pattern>"       naming pattern, e.g. "{category}/{sound}/{sound}__{mic}__v{layer}__rr{rr}"
   --name "<library name>"
@@ -72,15 +74,27 @@ juce::File toFile (const juce::String& path)
 
 bool parse (int argc, char* argv[], Options& options, juce::String& error)
 {
-    if (argc < 3)
+    if (argc < 2)
     {
         error = "missing arguments";
         return false;
     }
-    options.command = argv[1];
-    options.source = toFile (argv[2]);
+    int start = 1;
+    const juce::String first (argv[1]);
+    if (first.startsWith ("--"))
+    {
+        // SPEC IMP-15 shorthand: drumblend-import --profile ... --source <dir> --out <dir>
+        options.command = "import";
+    }
+    else
+    {
+        options.command = first;
+        start = 2;
+        if (start < argc && ! juce::String (argv[start]).startsWith ("--"))
+            options.source = toFile (juce::String::fromUTF8 (argv[start++]));
+    }
 
-    for (int i = 3; i < argc; ++i)
+    for (int i = start; i < argc; ++i)
     {
         const juce::String arg (argv[i]);
         auto value = [&]() -> juce::String
@@ -93,7 +107,9 @@ bool parse (int argc, char* argv[], Options& options, juce::String& error)
             return juce::String::fromUTF8 (argv[++i]);
         };
 
-        if (arg == "--out")
+        if (arg == "--source")
+            options.source = toFile (value());
+        else if (arg == "--out")
             options.out = toFile (value());
         else if (arg == "--profile")
             options.profileFile = toFile (value());
@@ -139,6 +155,11 @@ bool parse (int argc, char* argv[], Options& options, juce::String& error)
         }
         if (error.isNotEmpty())
             return false;
+    }
+    if (options.source == juce::File())
+    {
+        error = "missing source folder (pass <source-folder> or --source <dir>)";
+        return false;
     }
     return true;
 }
@@ -253,6 +274,15 @@ int runImportCommand (const Options& options, bool dryRun)
         }
     };
 
+    auto writeReport = [&] (const ImportResult& r)
+    {
+        if (options.report != juce::File())
+        {
+            options.report.replaceWithText (r.reportHtml, false, false, "\n");
+            options.report.withFileExtension ("csv").replaceWithText (r.reportCsv, false, false, "\n");
+        }
+    };
+
     if (options.strict && ! dryRun)
     {
         auto check = request;
@@ -261,6 +291,7 @@ int runImportCommand (const Options& options, bool dryRun)
         const auto checked = runImport (check);
         if (! checked.error.isEmpty() || ! checked.issues.empty())
         {
+            writeReport (checked);
             print ("Strict mode: " + juce::String (static_cast<int> (checked.issues.size())) +
                    " issue(s) found, nothing written." +
                    (checked.error.isNotEmpty() ? " Error: " + checked.error : juce::String()));
@@ -272,12 +303,7 @@ int runImportCommand (const Options& options, bool dryRun)
     }
 
     const auto result = runImport (request);
-
-    if (options.report != juce::File())
-    {
-        options.report.replaceWithText (result.reportHtml, false, false, "\n");
-        options.report.withFileExtension ("csv").replaceWithText (result.reportCsv, false, false, "\n");
-    }
+    writeReport (result);
 
     if (result.error.isNotEmpty())
     {
@@ -309,6 +335,8 @@ int runImportCommand (const Options& options, bool dryRun)
     else if (! dryRun)
         print ("Nothing written: decide the checks above (--fix, profile \"fixes\" or --apply-recommended all).");
 
+    if (options.strict && ! result.issues.empty())
+        return exitIssues;
     return result.blockingIssues > 0 ? exitIssues : exitOk;
 }
 } // namespace

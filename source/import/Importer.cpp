@@ -217,14 +217,20 @@ ImportResult runImport (const ImportRequest& request)
         return finish();
     }
 
-    // Incremental re-import (IMP-04).
+    // Incremental re-import (IMP-04). Converting output mode or target sample rate must re-write every sound (LIB-21).
     PreviousLibrary previous;
     if (request.incremental)
         previous = loadPrevious (request.libraryRoot);
 
+    const auto sameOutputMode = previous.library.import.outputMode.isEmpty() ||
+                                previous.library.import.outputMode == toString (profile.outputMode);
+    const auto sameSampleRate = profile.outputMode != OutputMode::consolidate || profile.targetSampleRate <= 0.0 ||
+                                std::abs (previous.library.sampleRate - profile.targetSampleRate) <= 0.5;
+    const auto canReuse = previous.present && sameOutputMode && sameSampleRate;
+
     std::set<juce::String> reused;
     std::vector<bool> skipHit (plan.hits.size(), false);
-    if (previous.present)
+    if (canReuse)
         for (const auto& sound : plan.sounds)
             if (const auto it = previous.sounds.find (sound.id);
                 it != previous.sounds.end() && isUnchanged (sound, plan, files, request.sourceFolder, it->second))
@@ -278,14 +284,11 @@ ImportResult runImport (const ImportRequest& request)
         return finish();
     }
 
-    if (profile.layerSetup.source == LayerSource::loudness)
-    {
-        std::vector<float> loudness (plan.hits.size(), -120.0f);
-        for (size_t h = 0; h < measures.size(); ++h)
-            if (const auto* ref = measures[h].find (measures[h].measurementReference))
-                loudness[h] = ref->loudness;
-        assignLayersByLoudness (plan, loudness, profile.layerSetup);
-    }
+    std::vector<float> loudness (plan.hits.size(), -120.0f);
+    for (size_t h = 0; h < measures.size(); ++h)
+        if (const auto* ref = measures[h].find (measures[h].measurementReference))
+            loudness[h] = ref->loudness;
+    applyLayerOverrides (plan, loudness, profile.layerSetup);
 
     // ---- Validate + calibrate ---------------------------------------------------------------------------------------
     IssueLog log (profile);
@@ -311,10 +314,25 @@ ImportResult runImport (const ImportRequest& request)
         if (! definition.has_value())
             continue;
 
+        auto reportSkippedOverrides = [&] (const juce::StringArray& skipped)
+        {
+            for (const auto& path : skipped)
+            {
+                Issue issue;
+                issue.check = "IMP-04";
+                issue.severity = Severity::warning;
+                issue.sound = sound.sourceName;
+                issue.message = "saved override no longer applies: " + path;
+                issue.recommended = "acknowledge";
+                issue.action = "acknowledge";
+                issue.by = "auto";
+                log.issues.push_back (std::move (issue));
+            }
+        };
         if (const auto it = previous.sounds.find (definition->id); it != previous.sounds.end())
         {
             definition->overrides = it->second.overrides; // user overrides survive re-imports (IMP-04)
-            library::manifest::applyOverrides (*definition);
+            reportSkippedOverrides (library::manifest::applyOverrides (*definition));
         }
         if (const auto it = request.overrides.find (definition->id); it != request.overrides.end())
         {
@@ -326,7 +344,7 @@ ImportResult runImport (const ImportRequest& request)
                     for (const auto& property : source->getProperties())
                         merged->setProperty (property.name, property.value);
             definition->overrides = all;
-            library::manifest::applyOverrides (*definition);
+            reportSkippedOverrides (library::manifest::applyOverrides (*definition));
         }
         result.sounds.push_back (std::move (*definition));
         ++result.stats.soundsAnalysed;
@@ -358,10 +376,9 @@ ImportResult runImport (const ImportRequest& request)
     for (const auto& sound : result.sounds)
         for (const auto& micId : sound.mics)
             usedMics.insert (micId);
-    for (const auto& mic : profile.micSetup.mics)
+
+    auto makeMicDef = [&] (const MicConfig& mic)
     {
-        if (! mic.include || usedMics.count (mic.id) == 0)
-            continue;
         library::MicDefinition definition;
         definition.id = mic.id;
         definition.name = mic.name;
@@ -376,7 +393,43 @@ ImportResult runImport (const ImportRequest& request)
         definition.aliases = mic.tokens;
         if (mic.isSplitStereo())
             definition.aliases.addArray (juce::StringArray { mic.leftToken, mic.rightToken });
-        lib.mics.push_back (std::move (definition));
+        return definition;
+    };
+
+    // LIB-23: when adding sounds to an existing library, keep existing mics (and their order/channel count) intact.
+    if (request.addToExisting && previous.present)
+    {
+        for (const auto& old : previous.library.mics)
+        {
+            if (usedMics.count (old.id) == 0)
+                continue;
+            if (const auto* incoming = profile.micSetup.find (old.id); incoming != nullptr && incoming->include)
+            {
+                const auto incomingChannels = incoming->isSplitStereo()
+                                                  ? 2
+                                                  : (libraryChecks.micChannels.count (incoming->id) > 0
+                                                         ? libraryChecks.micChannels.at (incoming->id)
+                                                         : old.channels);
+                if (incomingChannels != old.channels)
+                {
+                    result.error = "Mic \"" + old.id + "\" is " + (old.channels == 2 ? "stereo" : "mono") +
+                                   " in the existing library, but the new recordings are " +
+                                   (incomingChannels == 2 ? "stereo" : "mono") + " (LIB-02, LIB-23).";
+                    return finish();
+                }
+            }
+            lib.mics.push_back (old);
+        }
+    }
+
+    for (const auto& mic : profile.micSetup.mics)
+    {
+        if (! mic.include || usedMics.count (mic.id) == 0)
+            continue;
+        if (std::any_of (lib.mics.begin(), lib.mics.end(),
+                         [&] (const library::MicDefinition& m) { return m.id == mic.id; }))
+            continue;
+        lib.mics.push_back (makeMicDef (mic));
     }
     // Mics of kept sounds that this import does not configure (LIB-23: compatible mic sets share IDs).
     for (const auto& micId : usedMics)

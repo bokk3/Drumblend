@@ -94,6 +94,7 @@ set(DRUMBLEND_CORE_SOURCES
     source/PluginEditor.cpp
     source/state/Parameters.cpp
     source/state/KitManager.cpp
+    source/state/MemoryManager.cpp
     source/state/BlendCommands.cpp
     source/state/Settings.cpp
     source/state/PreviewService.cpp
@@ -219,6 +220,7 @@ if(DRUMBLEND_BUILD_TESTS)
         tests/PreviewTests.cpp
         tests/StateTests.cpp
         tests/LibraryTests.cpp
+        tests/MemoryTests.cpp
         tests/AllocationCounter.cpp)
 
     juce_add_console_app(DrumBlendTests PRODUCT_NAME "DrumBlendTests")

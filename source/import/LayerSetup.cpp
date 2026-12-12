@@ -43,7 +43,16 @@ std::vector<std::pair<int, int>> fromBoundaries (std::vector<int> tops)
 
 juce::String toString (LayerSource source)
 {
-    return source == LayerSource::loudness ? "loudness" : "token";
+    switch (source)
+    {
+        case LayerSource::folder:
+            return "folder";
+        case LayerSource::loudness:
+            return "loudness";
+        case LayerSource::token:
+            break;
+    }
+    return "token";
 }
 
 juce::String toString (RangeStrategy strategy)
@@ -64,7 +73,12 @@ juce::String toString (RangeStrategy strategy)
 
 LayerSource layerSourceFromString (const juce::String& text)
 {
-    return text.trim().equalsIgnoreCase ("loudness") ? LayerSource::loudness : LayerSource::token;
+    const auto t = text.trim().toLowerCase();
+    if (t == "folder")
+        return LayerSource::folder;
+    if (t == "loudness")
+        return LayerSource::loudness;
+    return LayerSource::token;
 }
 
 RangeStrategy rangeStrategyFromString (const juce::String& text)
@@ -84,6 +98,32 @@ std::vector<std::pair<juce::String, int>> LayerSetup::defaultDynamicNames()
     return { { "ppp", 1 },  { "pp", 2 },   { "p", 3 },     { "mp", 4 },    { "mf", 5 },     { "f", 6 },   { "ff", 7 },
              { "fff", 8 },  { "soft", 2 }, { "light", 2 }, { "low", 2 },   { "medium", 5 }, { "med", 5 }, { "mid", 5 },
              { "hard", 7 }, { "loud", 7 }, { "high", 7 },  { "ghost", 1 }, { "accent", 8 } };
+}
+
+std::vector<LayerTemplate> LayerSetup::builtInTemplates()
+{
+    const auto defaults = defaultDynamicNames();
+    return {
+        { "3 layers (Soft / Med / Hard)",
+          "",
+          LayerSource::loudness,
+          defaults,
+          3,
+          RangeStrategy::loudness,
+          { "Soft", "Med", "Hard" },
+          16 },
+        { "5 layers (pp / p / mf / f / ff)",
+          "",
+          LayerSource::loudness,
+          defaults,
+          5,
+          RangeStrategy::loudness,
+          { "pp", "p", "mf", "f", "ff" },
+          16 },
+        { "Auto loudness clusters", "", LayerSource::loudness, defaults, 0, RangeStrategy::loudness, {}, 16 },
+        { "From filename tokens (equal ranges)", "", LayerSource::token, defaults, 0, RangeStrategy::equal, {}, 16 },
+        { "From velocity folders", "", LayerSource::folder, defaults, 0, RangeStrategy::loudness, {}, 16 }
+    };
 }
 
 bool isDynamicWord (const juce::String& token, const LayerSetup& setup)
@@ -185,6 +225,44 @@ std::vector<int> clusterByLoudness (const std::vector<float>& loudness, int clus
         }
     }
     return result;
+}
+
+std::vector<int> clusterByBoundaries (const std::vector<float>& loudness, const std::vector<float>& boundaries)
+{
+    auto sorted = boundaries;
+    std::sort (sorted.begin(), sorted.end());
+    std::vector<int> result (loudness.size(), 0);
+    for (size_t i = 0; i < loudness.size(); ++i)
+    {
+        int layer = 0;
+        while (layer < static_cast<int> (sorted.size()) && loudness[i] >= sorted[static_cast<size_t> (layer)])
+            ++layer;
+        result[i] = layer;
+    }
+    return result;
+}
+
+std::vector<float> defaultClusterBoundaries (const std::vector<float>& loudness, int clusterCount)
+{
+    const auto clusters = clusterByLoudness (loudness, clusterCount);
+    if (clusters.empty())
+        return {};
+    const auto numLayers = *std::max_element (clusters.begin(), clusters.end()) + 1;
+    if (numLayers < 2)
+        return {};
+    std::vector<float> lo (static_cast<size_t> (numLayers), 1.0e9f);
+    std::vector<float> hi (static_cast<size_t> (numLayers), -1.0e9f);
+    for (size_t i = 0; i < loudness.size(); ++i)
+    {
+        const auto l = static_cast<size_t> (clusters[i]);
+        lo[l] = std::min (lo[l], loudness[i]);
+        hi[l] = std::max (hi[l], loudness[i]);
+    }
+    std::vector<float> boundaries;
+    boundaries.reserve (static_cast<size_t> (numLayers - 1));
+    for (int i = 0; i < numLayers - 1; ++i)
+        boundaries.push_back (0.5f * (hi[static_cast<size_t> (i)] + lo[static_cast<size_t> (i + 1)]));
+    return boundaries;
 }
 
 std::vector<std::pair<int, int>> velocityRanges (RangeStrategy strategy, const std::vector<float>& layerLoudness,

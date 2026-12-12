@@ -9,15 +9,15 @@ Open it from the Browser (*Import…*), from the empty Kit view, from Settings �
 | Step | You do |
 |---|---|
 | Source | Choose the folder. The naming is detected; if it is recognised and nothing needs a decision, *Import with recommended settings* does everything in one go. A saved session or profile can be loaded here |
-| Map | Check how each file name is read; fix the pattern, or select files and *Assign* them by hand |
-| Mics | Which file names are which microphone (several names can be one mic; two can be a stereo pair), names, colours, kind, default blend, reference mic, order. *Same mics as* takes the IDs of a library you imported before |
-| Layers | Where the velocity layers come from (names or loudness), the dynamics words, the velocity ranges, takes per layer |
-| Validate | The checks, in plain language. Errors need a choice; warnings get the recommended fix unless you pick another |
+| Map | Check how each file name is read; fix the pattern (with an explicit *Regex* toggle for `re:` mode), or select files and *Assign* them by hand |
+| Mics | Which file names are which microphone (drag tokens onto mic cards for aliases or onto another token for an L/R stereo pair; mono/stereo badges), names, colours, kind, default blend, reference mic, order. *Same mics as* maps onto a previously imported library's mic IDs |
+| Layers | Pre-analysis loudness scatter plot with draggable cluster boundaries, velocity layers from names, sub-folders or loudness, reusable layer templates (all sounds or per category), 1–127 draggable velocity range bar, and per-sound Merge / Split / Rename / Order by loudness / Exclude hit / Move hit |
+| Validate | The checks in plain language, grouped *By check* or *By sound*, with expandable *Technical details* and double-click to jump to Review. Errors need a choice; warnings get the recommended fix unless you pick another |
 | Analyse | What was measured per sound and mic |
-| Review | Listen per take and mic, see the mics overlaid, and correct trim, timing or polarity |
-| Write | In place or copied into the library folder, the folder, sample rate for copies, disk and RAM estimates, *Save profile*, *Start* |
+| Review | Sound × Mic availability matrix on the left; listen per take and mic, see the mics overlaid, and edit per-mic trim / timing / polarity / confidence as well as per-hit take corrections |
+| Write | In place or copied into the library folder, the folder, sample rate for copies (with 48 kHz tip for 96/192 kHz sources), disk and RAM estimates, *Save profile*, *Start* |
 
-Closing an unfinished import offers to save the session to continue later. Finished libraries appear in the Browser of every open instance. Settings → Libraries manages them (add sounds, re-import, convert, relocate the recordings, rename, report, remove).
+Closing an unfinished import offers to save the session to continue later. Finished libraries appear in the Browser of every open instance. Settings → Libraries manages them (add sounds, re-import, convert, relocate the recordings, *Edit mics…* without re-importing, rename, report, remove).
 
 ## What you need
 
@@ -98,7 +98,10 @@ A sound may lack a mic that the library has (e.g. no room mic on one sound).
 | `layers.source` | When |
 |---|---|
 | `token` (default) | The names contain a layer: numbers, dynamics (`dynamicNames` table, editable) or `vel` values |
-| `loudness` | No layer in the names: all hits of a sound are measured and clustered by loudness. `clusterCount` 0 = automatic (splits at gaps ≥ 2 dB that are also ≥ 3× the median gap) |
+| `folder` | Sub-folder names define the velocity layers (without needing a `{layer}` token in the file name) |
+| `loudness` | No layer in the names: all hits of a sound are measured and clustered by loudness. `clusterCount` 0 = automatic (splits at gaps ≥ 2 dB that are also ≥ 3× the median gap), or explicit `loudnessBoundaries` per sound |
+
+- Per-sound layer overrides (`layers.soundOverrides`) and reusable templates (`layers.templates`) are stored in `.dbimport` profiles and applied identically by both the Import Wizard and the CLI.
 
 - Layers are always ordered by **measured** loudness. If the names disagree, QA-04 offers to reorder.
 - **Round robins** come from `{rr}`. Without it, the k-th file of each mic (natural sort order) belongs to hit k.

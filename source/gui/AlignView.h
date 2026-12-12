@@ -10,7 +10,7 @@
 // reference mic; the blend sum; auto-align in the background; A/B against As recorded.
 namespace drumblend
 {
-class AlignView final : public juce::Component, private EditorContext::Listener
+class AlignView final : public juce::Component, public juce::SettableTooltipClient, private EditorContext::Listener
 {
 public:
     explicit AlignView (EditorContext& context);

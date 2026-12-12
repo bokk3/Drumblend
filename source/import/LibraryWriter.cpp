@@ -106,10 +106,11 @@ struct LockName
 class Consolidator
 {
 public:
-    Consolidator (const WriteRequest& r, const juce::File& tempRoot, double libraryRate)
+    Consolidator (const WriteRequest& r, const juce::File& tempRoot, double libraryRate, juce::String refMic)
         : request (r)
         , root (tempRoot)
         , targetRate (r.targetSampleRate > 0.0 ? r.targetSampleRate : libraryRate)
+        , referenceMic (std::move (refMic))
     {
         registerImportFormats (formats);
         for (size_t i = 0; i < request.files->size(); ++i)
@@ -126,8 +127,10 @@ public:
             {
                 auto& hit = sound.layers[l].rr[r];
                 std::map<juce::String, juce::AudioBuffer<float>> converted;
+                std::map<juce::String, double> micRatios;
                 bool anyFloat = false;
                 double hitRatio = 1.0;
+                bool haveRefRatio = false;
 
                 for (const auto& [micId, path] : hit.files)
                 {
@@ -147,11 +150,17 @@ public:
                     audio = convertChannels (audio, channels);
                     if (std::abs (rate - targetRate) > 0.5)
                         audio = dsp::resample (audio, rate, targetRate);
-                    hitRatio = targetRate / rate;
+                    const auto ratio = targetRate / rate;
+                    micRatios[micId] = ratio;
+                    if (! haveRefRatio || micId == referenceMic)
+                    {
+                        hitRatio = ratio;
+                        haveRefRatio = (micId == referenceMic);
+                    }
                     converted[micId] = std::move (audio);
                 }
 
-                // Scale sample-based metadata if the hit was resampled (all mics of a group share one rate, QA-05).
+                // Scale hit-level sample metadata by the reference mic's ratio; per-mic offsets use that mic's ratio.
                 auto scale = [hitRatio] (double value) { return value * hitRatio; };
                 const auto trim = static_cast<int> (std::llround (scale (static_cast<double> (hit.startTrim))));
                 int length = 0;
@@ -189,7 +198,10 @@ public:
                 hit.endFadeSamples = std::llround (scale (static_cast<double> (hit.endFadeSamples)));
                 hit.startTrim = 0;
                 for (auto& [micId, correction] : hit.corrections)
-                    correction.startOffset = scale (correction.startOffset);
+                {
+                    const auto ratio = micRatios.count (micId) > 0 ? micRatios.at (micId) : hitRatio;
+                    correction.startOffset *= ratio;
+                }
                 soundRatio = hitRatio;
             }
 
@@ -212,6 +224,7 @@ private:
     const WriteRequest& request;
     juce::File root;
     double targetRate;
+    juce::String referenceMic;
     juce::AudioFormatManager formats;
     std::map<juce::String, int> byPath;
 };
@@ -326,7 +339,7 @@ juce::Result writeLibrary (library::LibraryDefinition& library, std::vector<libr
     {
         if (request.files == nullptr)
             return fail ("No source files for consolidation");
-        consolidator = std::make_unique<Consolidator> (request, temp, library.sampleRate);
+        consolidator = std::make_unique<Consolidator> (request, temp, library.sampleRate, library.referenceMic);
         library.sampleRate = consolidator->getTargetRate();
     }
 

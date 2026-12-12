@@ -94,6 +94,11 @@ juce::String IssueLog::report (Issue issue, const juce::StringArray& allowed)
     return action;
 }
 
+juce::String IssueLog::decidedBy (const juce::String& check) const
+{
+    return profile.fixes.count (check) > 0 ? juce::String ("user") : juce::String ("auto");
+}
+
 // --- Library-wide checks -------------------------------------------------------------------------------------------
 
 LibraryCheckResult runLibraryChecks (AnalysisInput& in, const std::vector<SourceFile>& unsupported, IssueLog& log)
@@ -196,19 +201,33 @@ LibraryCheckResult runLibraryChecks (AnalysisInput& in, const std::vector<Source
             }
         }
 
-    // QA-17: names that are not portable.
+    // QA-17: names that are not portable (including case clashes on case-insensitive filesystems such as macOS).
+    std::map<juce::String, int> byLowerPath;
     for (const auto& hit : plan.hits)
         for (const auto& [micId, micFiles] : hit.mics)
             for (const auto f : { micFiles.file, micFiles.rightFile })
                 if (f >= 0)
-                    if (const auto problem = library::portabilityProblem (at (files, f).relativePath);
-                        problem.isNotEmpty())
+                {
+                    const auto& rel = at (files, f).relativePath;
+                    if (const auto problem = library::portabilityProblem (rel); problem.isNotEmpty())
                     {
                         auto issue = fileIssue ("QA-17", Severity::warning, f, problem, "acknowledge");
                         issue.sound = at (plan.sounds, hit.sound).sourceName;
                         issue.mic = micId;
                         log.report (issue);
                     }
+                    const auto [it, inserted] = byLowerPath.emplace (rel.toLowerCase(), f);
+                    if (! inserted && at (files, it->second).relativePath != rel)
+                    {
+                        auto issue = fileIssue ("QA-17", Severity::warning, f,
+                                                "name differs only in letter case from \"" +
+                                                    at (files, it->second).relativePath + "\" (clashes on macOS)",
+                                                "acknowledge");
+                        issue.sound = at (plan.sounds, hit.sound).sourceName;
+                        issue.mic = micId;
+                        log.report (issue);
+                    }
+                }
 
     // QA-05: one sample rate per library, one channel count per mic (LIB-03, LIB-02).
     std::map<double, int> rateCounts;
@@ -413,6 +432,8 @@ std::optional<library::SoundDefinition> analyseSound (int soundIndex, AnalysisIn
             c.check = check;
         else if (! c.check.contains (check))
             c.check << "," << check;
+        if (c.by != "user")
+            c.by = log.decidedBy (check);
         return c;
     };
 
@@ -1133,8 +1154,17 @@ std::optional<library::SoundDefinition> analyseSound (int soundIndex, AnalysisIn
     if (def.layers.empty())
         return std::nullopt;
 
-    const auto ranges = velocityRanges (in.profile.layerSetup.rangeStrategy, loudnessPerLayer, tokenVelocities,
-                                        in.profile.layerSetup.customRanges);
+    auto rangeStrategy = in.profile.layerSetup.rangeStrategy;
+    const auto* customRanges = &in.profile.layerSetup.customRanges;
+    if (const auto ov = in.profile.layerSetup.soundOverrides.find (def.id);
+        ov != in.profile.layerSetup.soundOverrides.end())
+    {
+        if (ov->second.rangeStrategy.has_value())
+            rangeStrategy = *ov->second.rangeStrategy;
+        if (! ov->second.customRanges.empty())
+            customRanges = &ov->second.customRanges;
+    }
+    const auto ranges = velocityRanges (rangeStrategy, loudnessPerLayer, tokenVelocities, *customRanges);
     for (size_t l = 0; l < def.layers.size(); ++l)
     {
         def.layers[l].velLo = ranges[l].first;
@@ -1157,7 +1187,7 @@ std::optional<library::SoundDefinition> analyseSound (int soundIndex, AnalysisIn
                 continue;
             for (const auto f : { micFiles.file, micFiles.rightFile })
                 if (f >= 0)
-                    def.excluded.push_back ({ at (files, f).relativePath, reason, "auto" });
+                    def.excluded.push_back ({ at (files, f).relativePath, reason, log.decidedBy (reason) });
         }
     }
     std::sort (def.excluded.begin(), def.excluded.end(),

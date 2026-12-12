@@ -315,10 +315,18 @@ void Header::frame()
     voicesLabel.setText ("Voices " + juce::String (processor.getEngine().getActiveVoiceCount()) + "/" +
                              juce::String (context.settings.get().maxVoices),
                          juce::dontSendNotification);
-    const auto mb = static_cast<double> (context.kit.getLoadedBytes()) / (1024.0 * 1024.0);
-    ramLabel.setText (
-        "RAM " + (mb >= 1024.0 ? juce::String (mb / 1024.0, 1) + " GB" : juce::String (juce::roundToInt (mb)) + " MB"),
-        juce::dontSendNotification);
+    const auto mem = context.kit.getMemoryBreakdown();
+    auto formatMem = [] (size_t bytes) -> juce::String
+    {
+        const auto mb = static_cast<double> (bytes) / (1024.0 * 1024.0);
+        return mb >= 1024.0 ? juce::String (mb / 1024.0, 1) + " GB" : juce::String (juce::roundToInt (mb)) + " MB";
+    };
+    // MEM-04 / MEM-10: process-wide used / budget, warning tint above 70 % physical RAM or over budget.
+    ramLabel.setText ("RAM " + formatMem (mem.processUsedBytes) + "/" + formatMem (mem.budgetBytes),
+                      juce::dontSendNotification);
+    ramLabel.setColour (juce::Label::textColourId, mem.pagingWarning || mem.processUsedBytes > mem.budgetBytes
+                                                       ? theme::warning
+                                                       : theme::textSecondary);
 }
 
 void Header::paint (juce::Graphics& g)
@@ -362,8 +370,8 @@ void Header::resized()
     auto statsTop = stats.removeFromTop (getHeight() / 2).withTrimmedTop (8);
     auto statsBottom = stats.withTrimmedBottom (8);
     masterMeter.setBounds (statsBottom.removeFromRight (90).withSizeKeepingCentre (90, 12));
-    ramLabel.setBounds (statsTop.removeFromRight (statsTop.getWidth() / 3));
-    voicesLabel.setBounds (statsTop.removeFromRight (statsTop.getWidth() / 2 + 10));
+    ramLabel.setBounds (statsTop.removeFromRight (std::max (105, statsTop.getWidth() * 48 / 100)));
+    voicesLabel.setBounds (statsTop.removeFromRight (std::max (66, statsTop.getWidth() * 58 / 100)));
     cpuLabel.setBounds (statsTop);
 
     auto tabArea = area.withSizeKeepingCentre (std::min (area.getWidth(), 4 * 88), 30);
@@ -389,21 +397,31 @@ void StatusBar::updateStatus()
 {
     juce::StringArray parts;
     int loading = -1, problems = 0, assigned = 0;
+    float loadingProgress = 0.0f;
     for (int p = 0; p < 16; ++p)
     {
         const auto s = context.kit.getPadStatus (p);
         assigned += s.state != state::PadState::empty ? 1 : 0;
         if (s.state == state::PadState::loading && loading < 0)
+        {
             loading = p;
-        problems += (s.state == state::PadState::missing || s.state == state::PadState::error) ? 1 : 0;
+            loadingProgress = s.loadProgress;
+        }
+        problems += (s.state == state::PadState::missing || s.state == state::PadState::error ||
+                     s.state == state::PadState::partial || s.filesChanged)
+                        ? 1
+                        : 0;
     }
     parts.add (assigned == 0 && context.registry.getEntries().empty() ? strings::statusNoLibrary
                                                                       : strings::statusLibraryOk);
     if (loading >= 0)
-        parts.add (juce::String (strings::statusLoading) + " " + context.padName (loading));
+        parts.add (juce::String (strings::statusLoading) + " " + context.padName (loading) + " " +
+                   juce::String (juce::roundToInt (loadingProgress * 100.0f)) + "%");
     parts.add (juce::String (strings::statusWarnings) + ": " + juce::String (problems));
     if (const auto resolved = context.kit.getResolveMessage(); resolved.isNotEmpty())
         parts.add (resolved); // LIB-18: pads matched by name or fingerprint, reported once
+    if (const auto mem = context.kit.getMemoryBreakdown(); mem.pagingWarning)
+        parts.add (strings::memoryPagingWarning); // MEM-10
     status = parts.joinIntoString (juce::String::fromUTF8 (" \xc2\xb7 "));
     repaint();
 }

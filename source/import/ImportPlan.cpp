@@ -30,6 +30,22 @@ void sortRoundRobins (ImportPlan& plan, PlanLayer& layer)
                           return naturalLess (ha.rrToken, hb.rrToken);
                       });
 }
+
+juce::String parentFolderOf (const juce::String& relativeStem)
+{
+    if (! relativeStem.containsChar ('/'))
+        return {};
+    return relativeStem.upToLastOccurrenceOf ("/", false, false).fromLastOccurrenceOf ("/", false, false);
+}
+
+float medianOf (std::vector<float> values)
+{
+    if (values.empty())
+        return -120.0f;
+    std::sort (values.begin(), values.end());
+    const auto n = values.size();
+    return n % 2 == 1 ? values[n / 2] : 0.5f * (values[n / 2 - 1] + values[n / 2]);
+}
 } // namespace
 
 bool PlanHit::hasMic (const juce::String& micId) const
@@ -113,6 +129,8 @@ juce::Result buildPlan (const std::vector<SourceFile>& files, const TokenPattern
     {
         int file;
         juce::String soundKey;
+        juce::String tokenLayer;
+        juce::String folderLayer;
         juce::String layerToken;
         juce::String rrToken;
         juce::String micId;
@@ -155,8 +173,14 @@ juce::Result buildPlan (const std::vector<SourceFile>& files, const TokenPattern
         if (parsed->category.isNotEmpty())
             soundCategories.try_emplace (soundKey, parsed->category);
 
-        const auto layerToken = layerSetup.source == LayerSource::token ? parsed->layer : juce::String();
-        entries.push_back ({ static_cast<int> (i), soundKey, layerToken, parsed->rr, mic.id, resolved.role });
+        entries.push_back ({ static_cast<int> (i),
+                             soundKey,
+                             parsed->layer,
+                             parentFolderOf (files[i].relativeStem),
+                             {},
+                             parsed->rr,
+                             mic.id,
+                             resolved.role });
     }
 
     // 2. Sounds in natural order of their names, with safe unique IDs.
@@ -179,6 +203,19 @@ juce::Result buildPlan (const std::vector<SourceFile>& files, const TokenPattern
             category != soundCategories.end() ? category->second : guessCategory (sound.sourceName, soundPaths[key]);
         soundIndex[key] = static_cast<int> (plan.sounds.size());
         plan.sounds.push_back (std::move (sound));
+    }
+
+    // Resolve per-sound layer source (LAY-01: token / folder / loudness, with per-sound override).
+    for (auto& e : entries)
+    {
+        const auto& sound = plan.sounds[static_cast<size_t> (soundIndex[e.soundKey])];
+        auto source = layerSetup.source;
+        if (const auto ov = layerSetup.soundOverrides.find (sound.id);
+            ov != layerSetup.soundOverrides.end() && ov->second.source.has_value())
+            source = *ov->second.source;
+        e.layerToken = source == LayerSource::token    ? e.tokenLayer
+                       : source == LayerSource::folder ? e.folderLayer
+                                                       : juce::String();
     }
 
     // 3. Round robins without a token: k-th file (natural order) per sound/layer/mic/channel belongs to hit k.
@@ -252,6 +289,17 @@ juce::Result buildPlan (const std::vector<SourceFile>& files, const TokenPattern
             target = e.file;
     }
 
+    // Assign each hit a stable key (lexicographically smallest source relativePath) for LAY-03 overrides.
+    for (auto& hit : plan.hits)
+        for (const auto& [micId, mf] : hit.mics)
+            for (const auto f : { mf.file, mf.rightFile })
+                if (f >= 0)
+                {
+                    const auto& rel = files[static_cast<size_t> (f)].relativePath;
+                    if (hit.key.isEmpty() || rel < hit.key)
+                        hit.key = rel;
+                }
+
     // 5. Mic order per sound, layers per sound.
     for (auto& sound : plan.sounds)
     {
@@ -299,31 +347,141 @@ juce::Result buildPlan (const std::vector<SourceFile>& files, const TokenPattern
 
 void assignLayersByLoudness (ImportPlan& plan, const std::vector<float>& hitLoudness, const LayerSetup& layerSetup)
 {
+    LayerSetup forced = layerSetup;
+    forced.source = LayerSource::loudness;
+    applyLayerOverrides (plan, hitLoudness, forced);
+}
+
+void applyLayerOverrides (ImportPlan& plan, const std::vector<float>& hitLoudness, const LayerSetup& layerSetup)
+{
+    const bool haveLoudness = hitLoudness.size() == plan.hits.size();
+
     for (auto& sound : plan.sounds)
     {
-        std::vector<int> candidates;
-        std::vector<float> values;
-        for (const auto h : sound.hits)
-            if (! plan.hits[static_cast<size_t> (h)].excluded)
+        const auto ovIt = layerSetup.soundOverrides.find (sound.id);
+        const SoundLayerOverride* ov = ovIt != layerSetup.soundOverrides.end() ? &ovIt->second : nullptr;
+
+        // 1. User hit exclusions (LAY-03).
+        if (ov != nullptr && ! ov->excludedHits.empty())
+        {
+            std::set<juce::String> excluded (ov->excludedHits.begin(), ov->excludedHits.end());
+            for (const auto h : sound.hits)
             {
-                candidates.push_back (h);
-                values.push_back (hitLoudness[static_cast<size_t> (h)]);
+                auto& hit = plan.hits[static_cast<size_t> (h)];
+                if (excluded.count (hit.key) > 0)
+                {
+                    hit.excluded = true;
+                    hit.excludedCheck = "LAY-03";
+                }
+            }
+            for (auto& layer : sound.layers)
+                layer.hits.erase (std::remove_if (layer.hits.begin(), layer.hits.end(),
+                                                  [&] (int h) { return plan.hits[static_cast<size_t> (h)].excluded; }),
+                                  layer.hits.end());
+            sound.layers.erase (std::remove_if (sound.layers.begin(), sound.layers.end(),
+                                                [] (const PlanLayer& l) { return l.hits.empty(); }),
+                                sound.layers.end());
+        }
+
+        // 2. Loudness clustering (global or per-sound source == loudness, optional draggable boundaries).
+        const auto effectiveSource = (ov != nullptr && ov->source.has_value()) ? *ov->source : layerSetup.source;
+        if (effectiveSource == LayerSource::loudness && haveLoudness)
+        {
+            std::vector<int> candidates;
+            std::vector<float> values;
+            for (const auto h : sound.hits)
+                if (! plan.hits[static_cast<size_t> (h)].excluded)
+                {
+                    candidates.push_back (h);
+                    values.push_back (hitLoudness[static_cast<size_t> (h)]);
+                }
+
+            const auto clusters =
+                (ov != nullptr && ! ov->loudnessBoundaries.empty())
+                    ? clusterByBoundaries (values, ov->loudnessBoundaries)
+                    : clusterByLoudness (values, (ov != nullptr && ov->clusterCount >= 0) ? ov->clusterCount
+                                                                                          : layerSetup.clusterCount);
+            const auto numLayers = clusters.empty() ? 0 : *std::max_element (clusters.begin(), clusters.end()) + 1;
+
+            sound.layers.assign (static_cast<size_t> (numLayers), PlanLayer {});
+            for (int i = 0; i < numLayers; ++i)
+            {
+                auto& layer = sound.layers[static_cast<size_t> (i)];
+                layer.name = "L" + juce::String (i + 1);
+                layer.sortKey = i;
+            }
+            for (size_t i = 0; i < candidates.size(); ++i)
+                sound.layers[static_cast<size_t> (clusters[i])].hits.push_back (candidates[i]);
+            sound.layers.erase (std::remove_if (sound.layers.begin(), sound.layers.end(),
+                                                [] (const PlanLayer& l) { return l.hits.empty(); }),
+                                sound.layers.end());
+            for (auto& layer : sound.layers)
+                sortRoundRobins (plan, layer);
+        }
+
+        // 3. Explicit per-hit layer assignments (merge / split / move-hit, LAY-03).
+        if (ov != nullptr && ! ov->hitLayerOverride.empty())
+        {
+            std::map<int, int> currentLayer;
+            for (size_t l = 0; l < sound.layers.size(); ++l)
+                for (const auto h : sound.layers[l].hits)
+                    currentLayer[h] = static_cast<int> (l);
+
+            std::map<int, std::vector<int>> buckets;
+            for (const auto h : sound.hits)
+            {
+                const auto& hit = plan.hits[static_cast<size_t> (h)];
+                if (hit.excluded)
+                    continue;
+                int target = currentLayer.count (h) > 0 ? currentLayer[h] : 0;
+                if (const auto it = ov->hitLayerOverride.find (hit.key); it != ov->hitLayerOverride.end())
+                    target = std::clamp (it->second, 0, library::maxLayers - 1);
+                buckets[target].push_back (h);
             }
 
-        const auto clusters = clusterByLoudness (values, layerSetup.clusterCount);
-        const auto numLayers = clusters.empty() ? 0 : *std::max_element (clusters.begin(), clusters.end()) + 1;
-
-        sound.layers.assign (static_cast<size_t> (numLayers), PlanLayer {});
-        for (int i = 0; i < numLayers; ++i)
-        {
-            auto& layer = sound.layers[static_cast<size_t> (i)];
-            layer.name = "L" + juce::String (i + 1);
-            layer.sortKey = i;
+            std::vector<PlanLayer> rebuilt;
+            int idx = 0;
+            for (auto& [bucketIdx, hits] : buckets)
+            {
+                PlanLayer layer;
+                layer.name = (bucketIdx < static_cast<int> (sound.layers.size()) &&
+                              sound.layers[static_cast<size_t> (bucketIdx)].name.isNotEmpty())
+                                 ? sound.layers[static_cast<size_t> (bucketIdx)].name
+                                 : ("L" + juce::String (idx + 1));
+                layer.sortKey = idx;
+                layer.hits = std::move (hits);
+                sortRoundRobins (plan, layer);
+                rebuilt.push_back (std::move (layer));
+                ++idx;
+            }
+            sound.layers = std::move (rebuilt);
         }
-        for (size_t i = 0; i < candidates.size(); ++i)
-            sound.layers[static_cast<size_t> (clusters[i])].hits.push_back (candidates[i]);
-        for (auto& layer : sound.layers)
-            sortRoundRobins (plan, layer);
+
+        // 4. Reorder layers by measured loudness (LAY-02/03).
+        if (ov != nullptr && ov->orderByLoudness && haveLoudness && sound.layers.size() > 1)
+        {
+            std::vector<std::pair<float, size_t>> order;
+            for (size_t l = 0; l < sound.layers.size(); ++l)
+            {
+                std::vector<float> vals;
+                for (const auto h : sound.layers[l].hits)
+                    vals.push_back (hitLoudness[static_cast<size_t> (h)]);
+                order.emplace_back (medianOf (std::move (vals)), l);
+            }
+            std::stable_sort (order.begin(), order.end(),
+                              [] (const auto& a, const auto& b) { return a.first < b.first; });
+            std::vector<PlanLayer> sorted;
+            sorted.reserve (sound.layers.size());
+            for (const auto& [lufs, l] : order)
+                sorted.push_back (std::move (sound.layers[l]));
+            sound.layers = std::move (sorted);
+        }
+
+        // 5. User layer names (LAY-03).
+        if (ov != nullptr && ! ov->layerNames.empty())
+            for (size_t l = 0; l < std::min (sound.layers.size(), ov->layerNames.size()); ++l)
+                if (ov->layerNames[l].trim().isNotEmpty())
+                    sound.layers[l].name = ov->layerNames[l].trim();
     }
 }
 } // namespace drumblend::importer

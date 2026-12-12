@@ -1,5 +1,7 @@
 #pragma once
 
+#include "library/LibraryModel.h"
+
 #include <juce_events/juce_events.h>
 
 #include <mutex>
@@ -49,6 +51,10 @@ public:
                               const juce::String& profile = {});
     void remove (const juce::String& libraryId);
     juce::Result rename (const juce::String& libraryId, const juce::String& newName); // also in library.json
+    // MIC-10: edit mic display name, short name, colour, kind, default weight, reference mic and order without
+    // re-importing; rejects ID or channel-count changes.
+    juce::Result updateMicMetadata (const juce::String& libraryId, const std::vector<MicDefinition>& updatedMics,
+                                    const juce::String& referenceMic);
     void setSourceFolder (const juce::String& libraryId, const juce::File& sourceFolder);
 
     juce::Result reload();

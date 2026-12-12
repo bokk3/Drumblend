@@ -23,7 +23,7 @@ const std::vector<CheckInfo>& allChecks()
           "The delay between the microphones should be the same on every hit. Here it varies, which happens when files "
           "were cut separately. Without repair, the mic blend sounds different on every hit.",
           Severity::error,
-          { "resync", "exclude", "accept" } },
+          { "resync", "onset-align", "exclude", "accept" } },
         { "QA-03",
           "A mic flips polarity on some hits",
           "A microphone is upside down (inverted) on some hits but not on others. Mixed with the other mics this "

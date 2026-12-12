@@ -214,6 +214,10 @@ void DrumEngine::computeTargets (int pad, int layer, std::array<float, 8>& targe
         input.sign[static_cast<size_t> (m)] = config.polarity[static_cast<size_t> (m)];
         if (s < 0)
             continue;
+        // MEM-09 / MEM-11 / MXR-06: missing or purged mics are absent (blend renormalises and purged stays silent).
+        const bool purged = (snapshot->purgedMicSlots & (1u << s)) != 0;
+        if (purged || ! sound->mics[static_cast<size_t> (m)].loaded)
+            continue;
         input.available[static_cast<size_t> (m)] = true;
         input.raw[static_cast<size_t> (m)] =
             layerBlend.overridden ? layerBlend.raw[static_cast<size_t> (s)]
@@ -225,7 +229,7 @@ void DrumEngine::computeTargets (int pad, int layer, std::array<float, 8>& targe
     const auto blend = computeBlend (input);
     const auto level = dbToGain (parameterValue (refs.level, 0.0f));
     for (int m = 0; m < input.numMics; ++m)
-        if (const auto s = config.micSlot[static_cast<size_t> (m)]; s >= 0)
+        if (const auto s = config.micSlot[static_cast<size_t> (m)]; s >= 0 && input.available[static_cast<size_t> (m)])
         {
             const auto vca = dbToGain (parameterValue (parameters.mics[static_cast<size_t> (s)].level, 0.0f));
             targets[static_cast<size_t> (s)] =
@@ -550,15 +554,31 @@ Voice* DrumEngine::allocateVoice() noexcept
             ++playing;
     }
 
-    // Voice limit (ENG-16): fade out the quietest playing voice (oldest on ties); it keeps a slot while it fades.
+    // Voice limit (ENG-16): fade out the quietest playing voice (envelope * velocity gain * pad level; oldest on ties);
+    // it keeps a slot while it fades.
     if (playing >= voiceLimit)
     {
+        auto voiceScore = [this] (const Voice& v) noexcept
+        {
+            const auto p = v.getPad();
+            const auto padLevel = juce::isPositiveAndBelow (p, numPads)
+                                      ? dbToGain (parameterValue (parameters.pads[static_cast<size_t> (p)].level, 0.0f))
+                                      : 1.0f;
+            return v.loudness() * padLevel;
+        };
         Voice* victim = nullptr;
+        float victimScore = 0.0f;
         for (auto& voice : voices)
-            if (voice.isActive() && ! voice.isFading() &&
-                (victim == nullptr || voice.loudness() < victim->loudness() ||
-                 (juce::exactlyEqual (voice.loudness(), victim->loudness()) && voice.getAge() < victim->getAge())))
-                victim = &voice;
+            if (voice.isActive() && ! voice.isFading())
+            {
+                const auto score = voiceScore (voice);
+                if (victim == nullptr || score < victimScore ||
+                    (juce::exactlyEqual (score, victimScore) && voice.getAge() < victim->getAge()))
+                {
+                    victim = &voice;
+                    victimScore = score;
+                }
+            }
         if (victim != nullptr)
             victim->fadeOut (static_cast<int> (stealFadeMs.load() * 0.001 * sampleRate));
     }
@@ -588,18 +608,46 @@ void DrumEngine::noteOn (int pad, int note, int velocity) noexcept
     if (sound == nullptr)
         return;
 
-    // One layer, or two inside a crossfade zone (VEL-13).
+    // One layer, or two inside a crossfade zone (VEL-13), with MEM-09 fallbacks when a layer failed to load:
+    // missing layer -> nearest loaded layer (preferring the softer one), velocity gain unchanged; nothing loaded ->
+    // note ignored.
     const auto mapped = config.velocity.map (velocity);
     padActivity.shapedVelocity.store (config.velocity.shaped[static_cast<size_t> (std::clamp (velocity, 0, 127))],
                                       std::memory_order_relaxed);
-    padActivity.layer.store (mapped.layer, std::memory_order_relaxed);
+    const auto numLayers = static_cast<int> (sound->layers.size());
+    auto resolveLoadedLayer = [&] (int target) noexcept -> int
+    {
+        if (target < 0 || numLayers <= 0)
+            return -1;
+        const auto clamped = std::clamp (target, 0, numLayers - 1);
+        if (sound->layers[static_cast<size_t> (clamped)].hasLoadedHit())
+            return clamped;
+        for (int dist = 1; dist < numLayers; ++dist)
+        {
+            if (clamped - dist >= 0 && sound->layers[static_cast<size_t> (clamped - dist)].hasLoadedHit())
+                return clamped - dist; // prefer softer on ties (MEM-09)
+            if (clamped + dist < numLayers && sound->layers[static_cast<size_t> (clamped + dist)].hasLoadedHit())
+                return clamped + dist;
+        }
+        return -1;
+    };
+
     std::array<std::pair<int, float>, 2> parts {};
     int numParts = 0;
     for (const auto& [layer, gain] :
          { std::pair { mapped.layer, mapped.gain }, std::pair { mapped.layer2, mapped.gain2 } })
-        if (layer >= 0 && layer < static_cast<int> (sound->layers.size()) &&
-            ! sound->layers[static_cast<size_t> (layer)].rr.empty() && gain > 0.0f)
-            parts[static_cast<size_t> (numParts++)] = { layer, gain };
+    {
+        if (layer < 0 || gain <= 0.0f)
+            continue;
+        const auto resolved = resolveLoadedLayer (layer);
+        if (resolved < 0)
+            continue;
+        if (numParts > 0 && parts[0].first == resolved)
+            parts[0].second += gain;
+        else
+            parts[static_cast<size_t> (numParts++)] = { resolved, gain };
+    }
+    padActivity.layer.store (numParts > 0 ? parts[0].first : -1, std::memory_order_relaxed);
     if (numParts == 0)
         return;
 
@@ -647,8 +695,28 @@ void DrumEngine::startVoice (int pad, int note, int layerIndex, float velocityGa
 
     auto& rrState = roundRobin[static_cast<size_t> (pad)][static_cast<size_t> (layerIndex)];
     const auto numTakes = static_cast<int> (layer.rr.size());
-    const auto take = config.forcedRoundRobin >= 0 ? std::min (config.forcedRoundRobin, numTakes - 1)
-                                                   : rrState.next (numTakes, config.roundRobin);
+    if (numTakes <= 0)
+        return;
+    int take = config.forcedRoundRobin >= 0 ? std::min (config.forcedRoundRobin, numTakes - 1)
+                                            : rrState.next (numTakes, config.roundRobin);
+    // MEM-09: missing RR -> another loaded RR of the same layer.
+    if (! layer.rr[static_cast<size_t> (take)].loaded || layer.rr[static_cast<size_t> (take)].length <= 0)
+    {
+        int fallback = -1;
+        for (int offset = 1; offset < numTakes; ++offset)
+        {
+            const auto candidate = (take + offset) % numTakes;
+            if (layer.rr[static_cast<size_t> (candidate)].loaded &&
+                layer.rr[static_cast<size_t> (candidate)].length > 0)
+            {
+                fallback = candidate;
+                break;
+            }
+        }
+        if (fallback < 0)
+            return;
+        take = fallback;
+    }
     const auto& hit = layer.rr[static_cast<size_t> (take)];
 
     // A layer (or a whole pad channel) that starts sounding from silence starts at its target gains, not with a
@@ -692,6 +760,11 @@ void DrumEngine::startVoice (int pad, int note, int layerIndex, float velocityGa
         if (m >= sound->mics.size())
         {
             start.slot[m] = -1;
+            continue;
+        }
+        if (start.slot[m] >= 0 && (snapshot->purgedMicSlots & (1u << start.slot[m])) != 0)
+        {
+            start.slot[m] = -1; // MEM-11 / MXR-06: purged mic stays silent even if weight/VCA is raised
             continue;
         }
         const auto& info = sound->mics[m];

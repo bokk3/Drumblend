@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "EngineRig.h"
+#include "Fixture.h"
 #include "PluginEditor.h"
 #include "gui/AlignView.h"
 #include "gui/BlendPadMath.h"
@@ -519,6 +520,92 @@ TEST_CASE ("Align view shows the mics as the engine plays them (GUI-30..32)", "[
     kit.setMicPolarityFlipped (0, traces[static_cast<size_t> (other)].id, true);
     editor.tickForTesting();
     CHECK (align.getTraces()[static_cast<size_t> (other)].correlation == Approx (-corr).margin (1e-4));
+
+    // IMP-16: when a sound has asRecordedAvailable == false, the Align view disables As recorded.
+    TempFolder temp;
+    juce::AudioBuffer<float> pulse (1, 1024);
+    pulse.clear();
+    pulse.setSample (0, 64, 0.8f);
+    writeFixture (temp / "no-raw", 48000.0, { { "a" }, { "b" } }, { { { pulse, pulse }, 64 } });
+    library::SoundDefinition def;
+    REQUIRE (library::manifest::readFile (temp / "no-raw/Test/Fixture/sound.json", def).wasOk());
+    def.asRecordedAvailable = false;
+    REQUIRE (library::manifest::writeJsonFile (temp / "no-raw/Test/Fixture/sound.json", library::manifest::toVar (def))
+                 .wasOk());
+    r.rig.put (2, temp / "no-raw", "Fixture");
+    editor.getContext().selectPad (2);
+    editor.tickForTesting();
+    auto* asRec = findByTitle<juce::TextButton> (align, strings::alignAsRecorded);
+    if (asRec == nullptr)
+        forEachComponent (align,
+                          [&] (juce::Component& c)
+                          {
+                              if (auto* b = dynamic_cast<juce::TextButton*> (&c);
+                                  b != nullptr && b->getButtonText() == strings::alignAsRecorded)
+                                  asRec = b;
+                          });
+    REQUIRE (asRec != nullptr);
+    CHECK_FALSE (asRec->isEnabled());
+}
+
+TEST_CASE ("GUI cleanup: mic blend MIDI learn and KitView playback controls (GUI-22, ENG-13, ENG-17)", "[gui][kit]")
+{
+    EditorRig r;
+    auto& editor = *r.editor;
+    editor.getContext().selectPad (0);
+    editor.showView (View::kit);
+    editor.tickForTesting();
+
+    // MicBlendPanel pad-level sliders expose their automatable parameter index for MIDI learn.
+    int kitMicControlsWithParam = 0;
+    forEachComponent (editor.getKitView(),
+                      [&] (juce::Component& c)
+                      {
+                          if (auto* v = dynamic_cast<ValueControl*> (&c); v != nullptr && v->getSource() != nullptr &&
+                                                                          v->getSource()->getParameterIndex() >= 0 &&
+                                                                          v->getTooltip() == strings::tipMicShare)
+                              ++kitMicControlsWithParam;
+                      });
+    CHECK (kitMicControlsWithParam == 3);
+
+    // KitView exposes Release, Choke ms and Self-choke controls and wires them to KitManager.
+    auto* release = findByTitle<ValueControl> (editor.getKitView(), strings::release);
+    auto* chokeMs = findByTitle<ValueControl> (editor.getKitView(), strings::chokeTime);
+    REQUIRE (release != nullptr);
+    REQUIRE (chokeMs != nullptr);
+    release->setValueFromUser (450.0f);
+    chokeMs->setValueFromUser (60.0f);
+    CHECK (static_cast<float> (r.rig.processor.getKit().getPadProperty (0, state::kitIds::releaseMs)) ==
+           Approx (450.0f));
+    CHECK (static_cast<float> (r.rig.processor.getKit().getPadProperty (0, state::kitIds::chokeMs)) == Approx (60.0f));
+
+    juce::ToggleButton* selfChoke = nullptr;
+    forEachComponent (editor.getKitView(),
+                      [&] (juce::Component& c)
+                      {
+                          if (auto* b = dynamic_cast<juce::ToggleButton*> (&c);
+                              b != nullptr && b->getButtonText() == strings::selfChoke)
+                              selfChoke = b;
+                      });
+    REQUIRE (selfChoke != nullptr);
+    selfChoke->setToggleState (true, juce::dontSendNotification);
+    REQUIRE (selfChoke->onClick != nullptr);
+    selfChoke->onClick();
+    CHECK (static_cast<bool> (r.rig.processor.getKit().getPadProperty (0, state::kitIds::selfChoke)));
+
+    // MixerView mic rack bars also expose their automatable parameter index for MIDI learn.
+    editor.showView (View::mixer);
+    editor.tickForTesting();
+    int mixerMicControlsWithParam = 0;
+    forEachComponent (editor.getMixerView(),
+                      [&] (juce::Component& c)
+                      {
+                          if (auto* v = dynamic_cast<ValueControl*> (&c); v != nullptr && v->getSource() != nullptr &&
+                                                                          v->getSource()->getParameterIndex() >= 0 &&
+                                                                          v->getTooltip() == strings::tipMicShare)
+                              ++mixerMicControlsWithParam;
+                      });
+    CHECK (mixerMicControlsWithParam >= 3);
 }
 
 TEST_CASE ("Settings panel and status bar", "[gui][settings]")
@@ -535,6 +622,138 @@ TEST_CASE ("Settings panel and status bar", "[gui][settings]")
     CHECK (r.rig.processor.getEngine().getPanLaw() == engine::PanLaw::minus6Db);
     r.rig.processor.getSettings().update ([] (state::SettingsData& d) { d.panLaw = engine::PanLaw::minus3Db; });
     r.rig.processor.getSettings().dispatchPendingMessages();
+}
+
+TEST_CASE ("Option B UI: Wizard Map regex, Layers loudness, Validate grouping, Review corrections and Edit mics",
+           "[gui][wizard][settings]")
+{
+    TempFolder temp;
+    importer::demo::Spec spec;
+    spec.sounds = importer::demo::Spec::defaultSounds();
+    spec.breakage = importer::demo::Breakage::dcOffset;
+    importer::demo::generate (spec, temp / "src");
+    importer::useDocumentsFolderForTesting (temp / "docs");
+
+    EditorRig r;
+    auto& editor = *r.editor;
+    auto& wizard = editor.showImportWizard();
+    wizard.startNew (temp / "src");
+    REQUIRE (wizard.waitUntilIdle (60000));
+
+    juce::Image canvas (
+        juce::SoftwareImageType().create (juce::Image::ARGB, editor.getWidth(), editor.getHeight(), true));
+    auto paintEditor = [&]
+    {
+        juce::Graphics g (canvas);
+        editor.paintEntireComponent (g, true);
+    };
+
+    // Map step: Regex toggle adds/removes re: prefix (GUI-51).
+    wizard.showStep (ImportWizard::map);
+    paintEditor();
+    juce::ToggleButton* regexBtn = nullptr;
+    forEachComponent (wizard,
+                      [&] (juce::Component& c)
+                      {
+                          if (auto* b = dynamic_cast<juce::ToggleButton*> (&c);
+                              b != nullptr && b->getButtonText() == strings::regexMode)
+                              regexBtn = b;
+                      });
+    auto* patternEd = findByTitle<juce::TextEditor> (wizard, strings::patternLabel);
+    REQUIRE (patternEd != nullptr);
+    REQUIRE (regexBtn != nullptr);
+    regexBtn->setToggleState (true, juce::dontSendNotification);
+    REQUIRE (regexBtn->onClick != nullptr);
+    regexBtn->onClick();
+    CHECK (patternEd->getText().startsWith ("re:"));
+    regexBtn->setToggleState (false, juce::dontSendNotification);
+    regexBtn->onClick();
+    CHECK_FALSE (patternEd->getText().startsWith ("re:"));
+    CHECK_FALSE (wizard.getSession().profile.pattern.startsWith ("re:"));
+
+    // Mics step paints cleanly with mono/stereo badge and drag-drop rows (GUI-52).
+    wizard.showStep (ImportWizard::mics);
+    paintEditor();
+
+    // Layers step measures loudness in the background and paints scatter + velocity bar (GUI-53).
+    wizard.showStep (ImportWizard::layers);
+    REQUIRE (wizard.waitUntilIdle (60000));
+    CHECK (wizard.getSession().hasMeasuredLoudness());
+    paintEditor();
+
+    // Validate step supports Group by sound and expandable Technical details (GUI-54, GUI-59).
+    wizard.showStep (ImportWizard::validate);
+    REQUIRE (wizard.waitUntilIdle (120000));
+    paintEditor();
+    juce::TextButton *groupByBtn = nullptr, *detailsBtn = nullptr;
+    forEachComponent (wizard,
+                      [&] (juce::Component& c)
+                      {
+                          if (auto* b = dynamic_cast<juce::TextButton*> (&c))
+                          {
+                              if (b->getButtonText() == strings::groupBySound)
+                                  groupByBtn = b;
+                              else if (b->getButtonText() == strings::techDetails)
+                                  detailsBtn = b;
+                          }
+                      });
+    REQUIRE (groupByBtn != nullptr);
+    REQUIRE (detailsBtn != nullptr);
+    groupByBtn->setToggleState (true, juce::dontSendNotification);
+    groupByBtn->onClick();
+    CHECK (groupByBtn->getButtonText() == strings::groupByCheck);
+    detailsBtn->setToggleState (true, juce::dontSendNotification);
+    detailsBtn->onClick();
+    paintEditor();
+
+    // Review step paints Sound x Mic availability matrix and per-hit Take correction bar (GUI-55, MIC-11).
+    wizard.showStep (ImportWizard::review);
+    paintEditor();
+    juce::Label* corrLabel = nullptr;
+    forEachComponent (wizard,
+                      [&] (juce::Component& c)
+                      {
+                          if (auto* l = dynamic_cast<juce::Label*> (&c);
+                              l != nullptr && l->getText() == strings::hitCorrectionTitle)
+                              corrLabel = l;
+                      });
+    CHECK (corrLabel != nullptr);
+
+    // Settings panel: Edit mics... opens inline MIC-10 editor overlay and Escape closes it cleanly.
+    wizard.setVisible (false);
+    editor.showSettings (true);
+    auto& settings = editor.getSettingsPanel();
+    REQUIRE (r.rig.processor.getRegistry().addOrUpdate (demoLibrary().root).wasOk());
+    r.rig.processor.getRegistry().dispatchPendingMessages();
+    editor.getContext().registry.dispatchPendingMessages();
+    auto* list = findByTitle<juce::ListBox> (settings, strings::libraries);
+    REQUIRE (list != nullptr);
+    list->selectRow (0);
+    juce::TextButton* editMicsBtn = nullptr;
+    forEachComponent (settings,
+                      [&] (juce::Component& c)
+                      {
+                          if (auto* b = dynamic_cast<juce::TextButton*> (&c);
+                              b != nullptr && b->getButtonText() == strings::libEditMics)
+                              editMicsBtn = b;
+                      });
+    REQUIRE (editMicsBtn != nullptr);
+    editMicsBtn->onClick();
+    paintEditor();
+    bool hasMicEditorHeader = false;
+    forEachComponent (settings,
+                      [&] (juce::Component& c)
+                      {
+                          if (auto* l = dynamic_cast<juce::Label*> (&c);
+                              l != nullptr && l->getText().startsWith (strings::editMicsTitle))
+                              hasMicEditorHeader = true;
+                      });
+    CHECK (hasMicEditorHeader);
+    CHECK (settings.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey)));
+    CHECK (settings.isVisible());
+
+    importer::useDocumentsFolderForTesting (
+        juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("drumblend-test-docs"));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

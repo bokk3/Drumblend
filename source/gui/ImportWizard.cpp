@@ -120,11 +120,12 @@ void ImportWizard::manageLibrary (const juce::String& libraryId, EditorContext::
         showStep (source);
         return;
     }
-    furthest = validate;
+    const auto targetStep = action == EditorContext::LibraryAction::editMics ? mics : validate;
+    furthest = targetStep;
     showStep (source);
     run (
         strings::checking, [hasProfile] (importer::ImportSession& s, std::atomic<bool>& stop)
-        { s.scan (! hasProfile, &stop); }, [this] { showStep (validate); });
+        { s.scan (! hasProfile, &stop); }, [this, targetStep] { showStep (targetStep); });
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

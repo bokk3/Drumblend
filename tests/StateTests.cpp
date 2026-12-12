@@ -515,3 +515,80 @@ TEST_CASE ("Moved, renamed and re-imported libraries resolve (LIB-12, LIB-18, T-
         CHECK (kit.getPadProperty (0, state::kitIds::soundId).toString() == "Kick_Renamed");
     }
 }
+
+TEST_CASE ("LIB-14 and MIC-09: shared mic IDs share slots across libraries, ST-01 writes library version",
+           "[state][kit]")
+{
+    TempFolder temp;
+    const auto libA = copyLibrary (temp / "lib-a", "lib-a-id", "Library A");
+    const auto libB = copyLibrary (temp / "lib-b", "lib-b-id", "Library B");
+
+    Rig rig;
+    rig.put (0, libA, "Kick_Deep");
+    rig.put (1, libB, "Snare_Brass");
+    auto& kit = rig.processor.getKit();
+
+    // Shared mic IDs across lib-a and lib-b map to the exact same kit mic slots.
+    CHECK (kit.getMicSlot ("lib-a-id", "cond") >= 0);
+    CHECK (kit.getMicSlot ("lib-a-id", "cond") == kit.getMicSlot ("lib-b-id", "cond"));
+    CHECK (kit.getMicSlot ("lib-a-id", "ribbon") == kit.getMicSlot ("lib-b-id", "ribbon"));
+    CHECK (kit.getMicSlot ("lib-a-id", "dyn") == kit.getMicSlot ("lib-b-id", "dyn"));
+
+    int assigned = 0;
+    for (const auto& s : kit.getMicSlots())
+        assigned += s.assigned ? 1 : 0;
+    CHECK (assigned == 3);
+
+    // ST-01: project state XML records library version alongside ID and name.
+    const auto saved = saveState (rig.processor);
+    const auto xml = juce::AudioProcessor::getXmlFromBinary (saved.getData(), static_cast<int> (saved.getSize()));
+    REQUIRE (xml != nullptr);
+    const auto* libs = xml->getChildByName ("Libraries");
+    REQUIRE (libs != nullptr);
+    REQUIRE (libs->getNumChildElements() == 2);
+    for (const auto* child : libs->getChildIterator())
+        CHECK (child->getStringAttribute ("version").isNotEmpty());
+}
+
+TEST_CASE ("ENG-23: CC learn preserves MIDI channel and supports same CC on different channels", "[state][midi]")
+{
+    Rig rig;
+    auto& p = rig.processor;
+    const auto pad1Level = p.getParameterState().getParameter ("pad01_level")->getParameterIndex();
+    const auto pad2Level = p.getParameterState().getParameter ("pad02_level")->getParameterIndex();
+
+    p.learnParameter (pad1Level);
+    rig.render (256, { { 0, juce::MidiMessage::controllerEvent (1, 21, 100) } });
+    p.handleMidiEvents();
+
+    p.learnParameter (pad2Level);
+    rig.render (256, { { 0, juce::MidiMessage::controllerEvent (2, 21, 100) } });
+    p.handleMidiEvents();
+
+    const auto mappings = p.getKit().getCcMappings();
+    REQUIRE (mappings.size() == 2);
+    CHECK (mappings[0].channel == 1);
+    CHECK (mappings[1].channel == 2);
+
+    const auto before2 = value (p, "pad02_level");
+    rig.render (256, { { 0, juce::MidiMessage::controllerEvent (1, 21, 32) } });
+    p.handleMidiEvents();
+    CHECK (p.getParameterState().getParameter ("pad01_level")->getValue() == Approx (32.0f / 127.0f));
+    CHECK (value (p, "pad02_level") == Approx (before2));
+
+    rig.render (256, { { 0, juce::MidiMessage::controllerEvent (2, 21, 96) } });
+    p.handleMidiEvents();
+    CHECK (p.getParameterState().getParameter ("pad02_level")->getValue() == Approx (96.0f / 127.0f));
+}
+
+TEST_CASE ("ST-09: offline render waits for pending sample loads", "[state][engine]")
+{
+    Rig rig;
+    rig.processor.setNonRealtime (true);
+    // Assign without calling settle(), then immediately render a note in offline mode.
+    REQUIRE (rig.processor.getKit().assignSound (0, demoLibrary().root, "Kick_Deep").wasOk());
+    const auto out = rig.render (2048, { { 0, noteOn (36, 127) } });
+    CHECK (rig.processor.getKit().getPadStatus (0).state == state::PadState::ready);
+    CHECK (maxAbs (out, 0, 2048) > 0.05f);
+    rig.processor.setNonRealtime (false);
+}

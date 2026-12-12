@@ -88,6 +88,8 @@ public:
     // Whether the host has enabled output bus k (0 = Main, k = Aux k+1). Pads routed to an inactive aux play on
     // Main (MXR-11); the GUI shows a warning.
     bool isOutputBusActive (int bus) const;
+    // MXR-06: true when any assigned pad uses mic `slot` above 0 % weight.
+    bool isMicSlotActiveOnAnyPad (int slot) const;
 
     void setLastLibraryFolder (const juce::String& path);
     juce::String getLastLibraryFolder() const;
@@ -133,15 +135,16 @@ private:
     juce::File presetFile;
     std::atomic<bool> presetModified { false };
 
-    // MIDI learn: parameters by index for the audio thread, the CC map, and a FIFO back to the message thread.
+    // MIDI learn: parameters by index for the audio thread, the CC map (channel 0 = Omni, 1..16 = MIDI channel), and a
+    // FIFO back to the message thread.
     std::vector<juce::RangedAudioParameter*> parameterList;
     std::vector<std::atomic<float>*> rawValues;
-    std::array<std::atomic<int>, 128> ccParameter;
-    std::array<std::atomic<int>, 128> ccChannel;
+    std::array<std::array<std::atomic<int>, 128>, 17> ccParameter;
     std::atomic<int> learningParameter { -1 }, learningPad { -1 };
     juce::AbstractFifo midiFifo { 256 };
     std::array<MidiEvent, 256> midiEvents {};
     std::uint32_t syncedKitChange = 0;
+    std::array<std::uint32_t, engine::numPads> lastObservedTriggers {};
     void pushMidiEvent (const MidiEvent& event) noexcept;
 
     mutable juce::SpinLock folderLock;

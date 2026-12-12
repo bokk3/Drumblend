@@ -12,6 +12,124 @@
 
 namespace drumblend
 {
+namespace
+{
+// Non-modal over-budget dialog (SPEC MEM-05): offers load anyway, compact format, purge 0% mics, limit RRs, cancel.
+class OverBudgetDialog final : public juce::Component
+{
+public:
+    OverBudgetDialog (state::OverBudgetRequest r, std::function<void()> dismissCb)
+        : req (std::move (r))
+        , dismiss (std::move (dismissCb))
+    {
+        auto fmtBytes = [] (size_t b)
+        {
+            const auto mb = static_cast<double> (b) / (1024.0 * 1024.0);
+            return mb >= 1024.0 ? juce::String (mb / 1024.0, 2) + " GB" : juce::String (mb, 0) + " MB";
+        };
+        title.setText (strings::overBudgetTitle, juce::dontSendNotification);
+        title.setFont (theme::font (theme::textLarge, true));
+        styleCaption (body, theme::textBody, juce::Justification::topLeft);
+        body.setText ("Loading would use " + fmtBytes (req.projectedBytes) + " (budget " + fmtBytes (req.budgetBytes) +
+                          ", hard limit " + fmtBytes (req.hardLimitBytes) + "). Choose how to proceed:",
+                      juce::dontSendNotification);
+
+        loadAnywayButton.setEnabled (req.projectedBytes <= req.hardLimitBytes);
+        loadAnywayButton.onClick = [this]
+        {
+            auto cb = req.loadAnyway;
+            auto d = dismiss;
+            if (cb != nullptr)
+                cb();
+            if (d != nullptr)
+                d();
+        };
+        const auto nextFmt = req.currentFormat == engine::StorageFormat::float32 ? engine::StorageFormat::int24
+                                                                                 : engine::StorageFormat::int16;
+        compactButton.setButtonText (nextFmt == engine::StorageFormat::int24 ? "Switch to Int24 (-25%)"
+                                                                             : strings::overBudgetCompact);
+        compactButton.onClick = [this, nextFmt]
+        {
+            auto cb = req.switchFormat;
+            auto d = dismiss;
+            if (cb != nullptr)
+                cb (nextFmt);
+            if (d != nullptr)
+                d();
+        };
+        purgeButton.onClick = [this]
+        {
+            auto cb = req.purgeUnusedMics;
+            auto d = dismiss;
+            if (cb != nullptr)
+                cb();
+            if (d != nullptr)
+                d();
+        };
+        limitRrButton.onClick = [this]
+        {
+            auto cb = req.limitRoundRobins;
+            auto d = dismiss;
+            if (cb != nullptr)
+                cb (2);
+            if (d != nullptr)
+                d();
+        };
+        cancelButton.onClick = [this]
+        {
+            auto cb = req.cancel;
+            auto d = dismiss;
+            if (cb != nullptr)
+                cb();
+            if (d != nullptr)
+                d();
+        };
+
+        for (juce::Component* c : std::initializer_list<juce::Component*> {
+                 &title, &body, &loadAnywayButton, &compactButton, &purgeButton, &limitRrButton, &cancelButton })
+            addAndMakeVisible (c);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colours::black.withAlpha (0.55f));
+        const auto box = dialogBounds().toFloat();
+        g.setColour (theme::bg1);
+        g.fillRoundedRectangle (box, theme::radius);
+        g.setColour (theme::warning);
+        g.drawRoundedRectangle (box, theme::radius, 1.5f);
+    }
+
+    void resized() override
+    {
+        auto area = dialogBounds().reduced (18);
+        title.setBounds (area.removeFromTop (24));
+        area.removeFromTop (8);
+        body.setBounds (area.removeFromTop (48));
+        area.removeFromTop (10);
+        for (auto* b : { &compactButton, &limitRrButton, &purgeButton, &loadAnywayButton, &cancelButton })
+        {
+            b->setBounds (area.removeFromTop (28));
+            area.removeFromTop (6);
+        }
+    }
+
+private:
+    juce::Rectangle<int> dialogBounds() const
+    {
+        return getLocalBounds().withSizeKeepingCentre (std::min (getWidth() - 40, 440),
+                                                       std::min (getHeight() - 40, 290));
+    }
+
+    state::OverBudgetRequest req;
+    std::function<void()> dismiss;
+    juce::Label title, body;
+    juce::TextButton loadAnywayButton { strings::overBudgetLoadAnyway }, compactButton { strings::overBudgetCompact },
+        purgeButton { strings::overBudgetPurge }, limitRrButton { strings::overBudgetLimitRr },
+        cancelButton { strings::overBudgetCancel };
+};
+} // namespace
+
 DrumBlendEditor::DrumBlendEditor (DrumBlendProcessor& processorToEdit)
     : AudioProcessorEditor (processorToEdit)
     , drumBlendProcessor (processorToEdit)
@@ -76,12 +194,50 @@ DrumBlendEditor::DrumBlendEditor (DrumBlendProcessor& processorToEdit)
 
     // GUI-04: one frame clock for the whole editor.
     vblank = std::make_unique<juce::VBlankAttachment> (this, [this] { context->tick(); });
+
+    // MEM-05: non-modal over-budget prompt while editor is open.
+    drumBlendProcessor.getKit().onOverBudget =
+        [safe = juce::Component::SafePointer<DrumBlendEditor> (this)] (state::OverBudgetRequest req)
+    {
+        auto show = [safe, req = std::move (req)]() mutable
+        {
+            if (safe == nullptr)
+                return;
+            safe->overBudgetOverlay =
+                std::make_unique<OverBudgetDialog> (std::move (req),
+                                                    [safe]
+                                                    {
+                                                        juce::MessageManager::callAsync (
+                                                            [safe]
+                                                            {
+                                                                if (safe != nullptr)
+                                                                    safe->overBudgetOverlay.reset();
+                                                            });
+                                                    });
+            safe->content.addAndMakeVisible (*safe->overBudgetOverlay);
+            safe->overBudgetOverlay->setBounds (safe->content.getLocalBounds());
+            safe->overBudgetOverlay->toFront (true);
+        };
+        if (juce::MessageManager::getInstance()->isThisTheMessageThread())
+            show();
+        else
+            juce::MessageManager::callAsync (std::move (show));
+    };
+
+    // MEM-06: show headless over-budget banner if the session hit the hard limit before the editor opened.
+    if (const auto banner = drumBlendProcessor.getKit().getMemoryBanner(); banner.isNotEmpty())
+    {
+        statusBar->showMessage (banner);
+        drumBlendProcessor.getKit().clearMemoryBanner();
+    }
 }
 
 DrumBlendEditor::~DrumBlendEditor()
 {
+    drumBlendProcessor.getKit().onOverBudget = nullptr;
     stopTimer();
     vblank.reset();
+    overBudgetOverlay.reset();
     wizard.reset();
     context->removeListener (this);
     tooltipWindow.reset();
@@ -252,6 +408,8 @@ void DrumBlendEditor::resized()
     settingsPanel->setBounds (content.getLocalBounds());
     if (wizard != nullptr)
         wizard->setBounds (content.getLocalBounds());
+    if (overBudgetOverlay != nullptr)
+        overBudgetOverlay->setBounds (content.getLocalBounds());
 
     if (persistSize)
     {

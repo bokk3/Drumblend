@@ -417,12 +417,13 @@ void KitView::resized()
     {
         auto p = playbackBox.reduced (10, 6);
         playbackTitle.setBounds (p.removeFromTop (16));
-        auto knobRow = p.removeFromLeft (std::min (p.getWidth() * 58 / 100, 9 * 54));
+        const auto rightWidth = std::clamp (p.getWidth() * 35 / 100, 224, 250);
+        auto knobRow = p.removeFromLeft (std::min (p.getWidth() - rightWidth - 6, 9 * 58));
         const auto knobWidth = knobRow.getWidth() / 9;
         for (auto* k :
              { tuneKnob, fineKnob, startKnob, attackKnob, holdKnob, decayKnob, releaseKnob, chokeTimeKnob, polyKnob })
-            k->setBounds (knobRow.removeFromLeft (knobWidth).reduced (1, 0));
-        p.removeFromLeft (8);
+            k->setBounds (knobRow.removeFromLeft (knobWidth));
+        p.removeFromLeft (6);
         outputWarning.setBounds (p.removeFromBottom (16));
         auto row1 = p.removeFromTop (38);
         const auto w3 = row1.getWidth() / 3;

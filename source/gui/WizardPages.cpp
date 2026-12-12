@@ -1695,6 +1695,8 @@ void LayersPage::paint (juce::Graphics& g)
     // Loudness scatter plot (GUI-53): x = hit sorted by loudness, y = measured LUFS, draggable cluster boundaries.
     auto plot = scatter.reduced (8, 8);
     auto hintArea = plot.removeFromBottom (16);
+    plot.removeFromBottom (10);
+    plot.removeFromTop (6);
     g.setColour (theme::textSecondary);
     g.setFont (theme::font (theme::textSmall));
     g.drawText (strings::scatterHint, hintArea, juce::Justification::centredLeft, true);
@@ -1852,7 +1854,8 @@ void LayersPage::mouseDown (const juce::MouseEvent& e)
     if (! scatter.contains (e.getPosition()))
         return;
     auto plot = scatter.reduced (8, 8);
-    plot.removeFromBottom (16);
+    plot.removeFromBottom (26);
+    plot.removeFromTop (6);
     plot.removeFromLeft (38);
 
     float minDb = 1.0e9f, maxDb = -1.0e9f;
@@ -1962,7 +1965,8 @@ void LayersPage::mouseDrag (const juce::MouseEvent& e)
     if (dragBoundary >= 0)
     {
         auto plot = scatterArea().reduced (8, 8);
-        plot.removeFromBottom (16);
+        plot.removeFromBottom (26);
+        plot.removeFromTop (6);
         plot.removeFromLeft (38);
         float minDb = 1.0e9f, maxDb = -1.0e9f;
         for (const auto h : s->hits)
@@ -2021,8 +2025,8 @@ void LayersPage::resized()
     row2.removeFromLeft (4);
     saveTemplateButton.setBounds (row2.removeFromLeft (58));
     row2.removeFromLeft (10);
-    wordsCaption.setBounds (row2.removeFromLeft (98));
-    wordsEditor.setBounds (row2.removeFromLeft (180));
+    wordsCaption.setBounds (row2.removeFromLeft (112));
+    wordsEditor.setBounds (row2.removeFromLeft (176));
     row2.removeFromLeft (8);
     clustersCaption.setBounds (row2.removeFromLeft (108));
     clustersEditor.setBounds (row2.removeFromLeft (42));

@@ -350,7 +350,7 @@ void Header::resized()
     auto area = getLocalBounds().reduced (12, 0);
     settingsButton->setBounds (area.removeFromRight (36).withSizeKeepingCentre (32, 32));
     area.removeFromRight (12);
-    auto stats = area.removeFromRight (std::min (240, std::max (200, area.getWidth() - 960)));
+    auto stats = area.removeFromRight (std::min (256, std::max (238, area.getWidth() - 920)));
     area.removeFromRight (12);
 
     // Logo (name only when there is room), preset bar, tabs.
@@ -370,8 +370,8 @@ void Header::resized()
     auto statsTop = stats.removeFromTop (getHeight() / 2).withTrimmedTop (8);
     auto statsBottom = stats.withTrimmedBottom (8);
     masterMeter.setBounds (statsBottom.removeFromRight (90).withSizeKeepingCentre (90, 12));
-    ramLabel.setBounds (statsTop.removeFromRight (std::max (105, statsTop.getWidth() * 48 / 100)));
-    voicesLabel.setBounds (statsTop.removeFromRight (std::max (66, statsTop.getWidth() * 58 / 100)));
+    ramLabel.setBounds (statsTop.removeFromRight (std::max (112, statsTop.getWidth() * 47 / 100)));
+    voicesLabel.setBounds (statsTop.removeFromRight (std::max (74, statsTop.getWidth() * 58 / 100)));
     cpuLabel.setBounds (statsTop);
 
     auto tabArea = area.withSizeKeepingCentre (std::min (area.getWidth(), 4 * 88), 30);

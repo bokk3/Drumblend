@@ -135,7 +135,8 @@ jobs:
               }
             }
           }
-          iscc "/DAppVersion=$version" "/DBuildDir=build" "/DRepoRoot=." "/DOutputDir=dist" packaging\windows\DrumBlend.iss
+          $root = (Get-Location).Path
+          iscc "/DAppVersion=$version" "/DBuildDir=$root\build" "/DRepoRoot=$root" "/DOutputDir=$root\dist" packaging\windows\DrumBlend.iss
           if ($canSign) {
             Get-ChildItem dist\*.exe | ForEach-Object {
               signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfxPath /p $env:WIN_CERT_PASSWORD $_.FullName
@@ -165,18 +166,21 @@ jobs:
             security set-keychain-settings -lut 21600 "${KEYCHAIN}"
             security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN}"
             security list-keychains -d user -s "${KEYCHAIN}" login.keychain-db
+            security default-keychain -d user -s "${KEYCHAIN}"
             if [[ -n "${APPLE_APP_CERT_P12_BASE64:-}" ]]; then
-              echo "${APPLE_APP_CERT_P12_BASE64}" | base64 --decode > "${RUNNER_TEMP}/app.p12"
-              security import "${RUNNER_TEMP}/app.p12" -P "${APPLE_APP_CERT_PASSWORD:-}" -A -t cert -f pkcs12 -k "${KEYCHAIN}"
+              printf '%s' "${APPLE_APP_CERT_P12_BASE64}" | tr -d '[:space:]' | base64 --decode > "${RUNNER_TEMP}/app.p12"
+              security import "${RUNNER_TEMP}/app.p12" -P "${APPLE_APP_CERT_PASSWORD:-}" -A -T /usr/bin/codesign -T /usr/bin/productsign -T /usr/bin/security -t cert -f pkcs12 -k "${KEYCHAIN}"
             fi
             if [[ -n "${APPLE_INSTALLER_CERT_P12_BASE64:-}" ]]; then
-              echo "${APPLE_INSTALLER_CERT_P12_BASE64}" | base64 --decode > "${RUNNER_TEMP}/installer.p12"
-              security import "${RUNNER_TEMP}/installer.p12" -P "${APPLE_INSTALLER_CERT_PASSWORD:-}" -A -t cert -f pkcs12 -k "${KEYCHAIN}"
+              printf '%s' "${APPLE_INSTALLER_CERT_P12_BASE64}" | tr -d '[:space:]' | base64 --decode > "${RUNNER_TEMP}/installer.p12"
+              security import "${RUNNER_TEMP}/installer.p12" -P "${APPLE_INSTALLER_CERT_PASSWORD:-}" -A -T /usr/bin/codesign -T /usr/bin/productsign -T /usr/bin/security -t cert -f pkcs12 -k "${KEYCHAIN}"
             fi
             security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN}"
+            security find-identity -v "${KEYCHAIN}"
+            export APPLE_KEYCHAIN="${KEYCHAIN}"
           fi
           if [[ -n "${APPLE_NOTARY_KEY_BASE64:-}" ]]; then
-            echo "${APPLE_NOTARY_KEY_BASE64}" | base64 --decode > "${RUNNER_TEMP}/notary.p8"
+            printf '%s' "${APPLE_NOTARY_KEY_BASE64}" | tr -d '[:space:]' | base64 --decode > "${RUNNER_TEMP}/notary.p8"
             export APPLE_NOTARY_KEY="${RUNNER_TEMP}/notary.p8"
           fi
           chmod +x packaging/macos/build_pkg.sh

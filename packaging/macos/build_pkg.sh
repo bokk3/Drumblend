@@ -34,7 +34,11 @@ sign_binary() {
   local target="$1"
   if [[ -n "${APPLE_APP_CERT:-}" ]]; then
     echo "Signing ${target}..."
-    codesign --force --deep --options runtime --timestamp --sign "${APPLE_APP_CERT}" "${target}"
+    if [[ -n "${APPLE_KEYCHAIN:-}" ]]; then
+      codesign --force --deep --options runtime --timestamp --keychain "${APPLE_KEYCHAIN}" --sign "${APPLE_APP_CERT}" "${target}"
+    else
+      codesign --force --deep --options runtime --timestamp --sign "${APPLE_APP_CERT}" "${target}"
+    fi
   fi
 }
 
@@ -131,7 +135,11 @@ productbuild --distribution "${WORK_DIR}/Distribution.xml" \
 
 if [[ -n "${APPLE_INSTALLER_CERT:-}" ]]; then
   echo "Signing installer package..."
-  productsign --timestamp --sign "${APPLE_INSTALLER_CERT}" "${UNSIGNED_PKG}" "${FINAL_PKG}"
+  if [[ -n "${APPLE_KEYCHAIN:-}" ]]; then
+    productsign --timestamp --keychain "${APPLE_KEYCHAIN}" --sign "${APPLE_INSTALLER_CERT}" "${UNSIGNED_PKG}" "${FINAL_PKG}"
+  else
+    productsign --timestamp --sign "${APPLE_INSTALLER_CERT}" "${UNSIGNED_PKG}" "${FINAL_PKG}"
+  fi
 else
   cp "${UNSIGNED_PKG}" "${FINAL_PKG}"
 fi

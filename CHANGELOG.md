@@ -19,6 +19,16 @@ Version strings are derived automatically from git tags (`vMAJOR.MINOR.PATCH[...
 
 ---
 
+## [0.2.0-studio.2] - 2026-12-13
+
+Signed & notarised Universal macOS + Windows studio-test release.
+
+### Fixed
+- **Windows Inno Setup CI packaging:** pass absolute `BuildDir`, `RepoRoot`, and `OutputDir` paths to `iscc` so relative path resolution from `packaging/windows/` finds `THIRD_PARTY_NOTICES.md`, `CHANGELOG.md`, `docs/MANUAL.md`, and `build/`.
+- **macOS signing & notarisation CI hardening:** strip stray whitespace when decoding base64 `.p12`/`.p8` secrets, explicitly select the temporary CI keychain via `--keychain`, and grant `codesign`/`productsign` partition access.
+
+---
+
 ## [0.2.0-studio.1] - 2026-12-12
 
 Studio-test build consolidating the 2027 native JUCE 9 UI overhaul, M7 memory management, full Import Wizard & post-import mic editing, and M8 installers.

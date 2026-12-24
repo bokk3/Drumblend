@@ -17,6 +17,13 @@ Version strings are derived automatically from git tags (`vMAJOR.MINOR.PATCH[...
 
 ## [Unreleased]
 
+### Fixed
+
+- Sounds that are no longer used are freed from RAM. Changing kits, purging a mic or choosing a compact format now lowers memory use.
+- Opening a project that is over the memory budget while the plug-in window is open no longer loses the kit when the dialog is cancelled or closed.
+- Purging a mic or changing the storage format no longer silences the pads while they reload.
+- Undo no longer shows the over-budget dialog when there is nothing to load.
+
 ---
 
 ## [0.2.0-studio.2] - 2026-12-13

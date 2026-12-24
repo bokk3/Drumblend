@@ -355,6 +355,86 @@ TEST_CASE ("T-MEM-5: kit switch peak stays within estimate and shared cache coun
     rigA.render (48000, {});
     rigA.processor.getKit().collectGarbage();
     CHECK (rigA.processor.getEngine().getActiveVoiceCount() == 0);
+    CHECK (state::MemoryManager::processUsedBytes() == rigA.processor.getKit().getLoadedBytes());
+}
+
+TEST_CASE ("Switching the storage format frees the old audio (MEM-02, ENG-30)", "[memory][state]")
+{
+    Rig rig;
+    rig.put (0, "Kick_Deep");
+    const auto floatBytes = state::MemoryManager::processUsedBytes();
+    REQUIRE (floatBytes == rig.processor.getKit().getLoadedBytes());
+
+    rig.processor.getKit().setStorageFormat (StorageFormat::int16);
+    rig.settle();
+    rig.render (512, {}); // the audio thread moves on to the new snapshot
+    rig.processor.getKit().collectGarbage();
+    CHECK (state::MemoryManager::processUsedBytes() == rig.processor.getKit().getLoadedBytes());
+    CHECK (state::MemoryManager::processUsedBytes() < floatBytes);
+}
+
+TEST_CASE ("A pad keeps playing while its sound reloads for a purge or a format change (P-10)", "[memory][engine]")
+{
+    Rig rig;
+    rig.put (0, "Kick_Deep");
+    rig.set (params::padMicId (0, 2), 1.0f); // the ribbon mic, which stays
+    rig.settle();
+    auto& kit = rig.processor.getKit();
+
+    // Checked right after each call, while the new audio is still loading.
+    kit.setMicSlotPurged (0, true);
+    CHECK (kit.getPadSound (0) != nullptr);
+    CHECK (maxAbs (rig.render (4096, { { 0, noteOn (36, 127) } }), 0, 4096) > 0.001f);
+    rig.settle();
+
+    kit.setStorageFormat (StorageFormat::int16);
+    CHECK (kit.getPadSound (0) != nullptr);
+    rig.settle();
+    REQUIRE (kit.getPadSound (0) != nullptr);
+    CHECK (kit.getPadSound (0)->storageFormat == StorageFormat::int16);
+}
+
+TEST_CASE ("An over-budget restore keeps the kit whatever the user answers (MEM-05, ST-01)", "[memory][state]")
+{
+    juce::MemoryBlock saved;
+    {
+        Rig source;
+        source.put (0, "Kick_Deep");
+        source.processor.getStateInformation (saved);
+    } // its audio leaves the shared cache, so the restore below has to load it
+
+    Rig rig;
+    auto& kit = rig.processor.getKit();
+    kit.setMemoryBudgetBytes (1024);
+    int prompts = 0;
+    state::OverBudgetRequest request;
+    kit.onOverBudget = [&] (state::OverBudgetRequest r)
+    {
+        ++prompts;
+        request = std::move (r);
+    };
+
+    rig.processor.setStateInformation (saved.getData(), static_cast<int> (saved.getSize()));
+    REQUIRE (prompts == 1);
+
+    // Cancelled or not answered: the kit is there and a project save keeps it; only the audio is missing.
+    request.cancel();
+    CHECK (kit.getPadProperty (0, state::kitIds::soundId).toString() == "Kick_Deep");
+    CHECK (kit.getPadSound (0) == nullptr);
+    CHECK (kit.getPadStatus (0).state == state::PadState::error);
+
+    // Undo does not ask again about pads the user chose not to load.
+    kit.setState (kit.getState(), false);
+    CHECK (prompts == 1);
+
+    request.loadAnyway();
+    rig.settle();
+    REQUIRE (kit.getPadSound (0) != nullptr);
+    CHECK (kit.getPadStatus (0).state == state::PadState::ready);
+
+    // Still over budget, but there is nothing to load: no prompt.
+    kit.setState (kit.getState(), false);
+    CHECK (prompts == 1);
 }
 
 TEST_CASE ("T-MEM-6: changed, truncated and deleted files after import are flagged without crashing", "[memory]")
@@ -440,6 +520,9 @@ TEST_CASE ("Manual mic purge frees RAM and stays silent under weight/VCA changes
     REQUIRE (rig.processor.getKit().waitUntilLoaded (20000));
     CHECK (rig.processor.getKit().isMicSlotPurged (0));
     CHECK (rig.processor.getKit().getLoadedBytes() < fullBytes);
+    rig.render (512, {});
+    rig.processor.getKit().collectGarbage();
+    CHECK (state::MemoryManager::processUsedBytes() == rig.processor.getKit().getLoadedBytes());
 
     // Solo mic slot 0 and raise its weight + VCA -> must stay completely silent (MEM-11).
     rig.set (params::padMicId (0, 0), 1.0f);

@@ -61,6 +61,18 @@ juce::ValueTree makeDefaultKit()
     return kit;
 }
 
+std::array<bool, 8> purgedSlots (const juce::ValueTree& kitTree)
+{
+    std::array<bool, 8> purged {};
+    for (const auto& s : kitTree.getChildWithName (kitIds::micSlots))
+    {
+        const auto idx = static_cast<int> (s.getProperty (kitIds::index, -1));
+        if (juce::isPositiveAndBelow (idx, 8))
+            purged[static_cast<size_t> (idx)] = static_cast<bool> (s.getProperty (kitIds::purged, false));
+    }
+    return purged;
+}
+
 juce::String soundKey (const juce::ValueTree& pad)
 {
     return pad.getProperty (kitIds::libraryRoot).toString() + "|" + pad.getProperty (kitIds::libraryId).toString() +
@@ -195,8 +207,10 @@ void KitManager::setState (const juce::ValueTree& newKit, bool isNewKit)
     auto loadFormat = storageFormat.load();
     auto loadMaxRr = maxRrOverride.load();
     const auto budget = getEffectiveBudgetBytes();
-    const auto projected = estimateKitSwitchPeakBytes (newKit, loadFormat, loadMaxRr);
-    const auto budgetStatus = MemoryManager::evaluateBudget (projected, budget);
+    const auto newBytes = estimateLoadBytes (newKit, isNewKit, loadFormat, loadMaxRr);
+    const auto projected = MemoryManager::processUsedBytes() + newBytes;
+    // Nothing to load (an undo of a setting, for example) is never a reason to ask, however full the memory is.
+    const auto budgetStatus = newBytes > 0 ? MemoryManager::evaluateBudget (projected, budget) : BudgetStatus::ok;
 
     if (budgetStatus != BudgetStatus::ok)
     {
@@ -207,41 +221,33 @@ void KitManager::setState (const juce::ValueTree& newKit, bool isNewKit)
         }
         if (promptCb != nullptr)
         {
-            // MEM-05: editor open -> non-modal dialog with 5 choices.
-            const auto treeCopy = newKit.createCopy();
+            // MEM-05: editor open -> non-modal dialog with 5 choices. The kit itself is applied first (D-0062): the
+            // host may ask for the state before the user answers, and an unanswered dialog must not lose the kit.
+            // The answer only decides how the audio of the held pads loads.
+            applyStateNow (newKit, isNewKit, loadFormat, loadMaxRr, true);
             OverBudgetRequest req;
             req.projectedBytes = projected;
             req.budgetBytes = budget;
             req.hardLimitBytes = MemoryManager::hardLimitBytes();
             req.currentFormat = loadFormat;
-            req.loadAnyway = [this, treeCopy, isNewKit, loadFormat, loadMaxRr]
-            { applyStateNow (treeCopy, isNewKit, loadFormat, loadMaxRr); };
-            req.switchFormat = [this, treeCopy, isNewKit, loadMaxRr] (engine::StorageFormat fmt)
+            req.loadAnyway = [this, loadFormat, loadMaxRr] { loadHeldPads (loadFormat, loadMaxRr); };
+            req.switchFormat = [this, loadMaxRr] (engine::StorageFormat fmt)
             {
-                storageFormat.store (fmt);
+                setStorageFormat (fmt);
                 if (onCompactFormatChosen != nullptr)
                     onCompactFormatChosen (fmt);
-                applyStateNow (treeCopy, isNewKit, fmt, loadMaxRr);
+                loadHeldPads (fmt, loadMaxRr);
             };
-            req.purgeUnusedMics = [this, treeCopy, isNewKit, loadFormat, loadMaxRr]
+            req.purgeUnusedMics = [this, loadFormat, loadMaxRr]
             {
-                auto patched = treeCopy.createCopy();
                 if (findUnusedMicSlots != nullptr)
-                {
-                    const auto unused = findUnusedMicSlots();
-                    for (auto slotNode : patched.getChildWithName (kitIds::micSlots))
-                    {
-                        const auto idx = static_cast<int> (slotNode.getProperty (kitIds::index, -1));
-                        if (std::find (unused.begin(), unused.end(), idx) != unused.end())
-                            slotNode.setProperty (kitIds::purged, true, nullptr);
-                    }
-                }
-                applyStateNow (patched, isNewKit, loadFormat, loadMaxRr);
+                    purgeMicSlots (findUnusedMicSlots());
+                loadHeldPads (loadFormat, loadMaxRr);
             };
-            req.limitRoundRobins = [this, treeCopy, isNewKit, loadFormat] (int maxRr)
+            req.limitRoundRobins = [this, loadFormat] (int maxRr)
             {
-                maxRrOverride.store (std::max (0, maxRr));
-                applyStateNow (treeCopy, isNewKit, loadFormat, std::max (0, maxRr));
+                setMaxRoundRobinsOverride (maxRr);
+                loadHeldPads (loadFormat, std::max (0, maxRr));
             };
             req.cancel = [] {};
             promptCb (std::move (req));
@@ -255,7 +261,8 @@ void KitManager::setState (const juce::ValueTree& newKit, bool isNewKit)
             if (policy == engine::OverBudgetPolicy::reduceRrThenInt16)
             {
                 loadMaxRr = 2;
-                const auto afterRr = estimateKitSwitchPeakBytes (newKit, loadFormat, loadMaxRr);
+                const auto afterRr =
+                    MemoryManager::processUsedBytes() + estimateLoadBytes (newKit, isNewKit, loadFormat, loadMaxRr);
                 if (afterRr > MemoryManager::hardLimitBytes())
                     loadFormat = engine::StorageFormat::int16;
                 std::lock_guard<std::recursive_mutex> guard (lock);
@@ -280,8 +287,22 @@ void KitManager::setState (const juce::ValueTree& newKit, bool isNewKit)
     applyStateNow (newKit, isNewKit, loadFormat, loadMaxRr);
 }
 
+bool KitManager::keepsAudioLocked (int pad, const juce::ValueTree& previousPad, const juce::ValueTree& newPad,
+                                   bool isNewKit, bool purgeChanged, engine::StorageFormat loadFormat) const
+{
+    if (purgeChanged || soundKey (previousPad) != soundKey (newPad))
+        return false;
+    const auto i = static_cast<size_t> (pad);
+    // Undo and redo keep a sound that was loaded in a reduced format (MEM-06), and pads the user chose not to load.
+    if (! isNewKit && held[i])
+        return true;
+    const bool sameFormat = ! isNewKit || loaded[i] == nullptr || loaded[i]->storageFormat == loadFormat;
+    const auto state = status[i].state;
+    return sameFormat && (state == PadState::ready || state == PadState::loading || state == PadState::empty);
+}
+
 void KitManager::applyStateNow (const juce::ValueTree& newKit, bool isNewKit, engine::StorageFormat loadFormat,
-                                int loadMaxRr)
+                                int loadMaxRr, bool holdLoads)
 {
     std::lock_guard<std::recursive_mutex> guard (lock);
     if (! newKit.hasType (kitIds::kit))
@@ -314,20 +335,7 @@ void KitManager::applyStateNow (const juce::ValueTree& newKit, bool isNewKit, en
     }
 
     // Check if mic purge flags changed across kits so affected pads reload cleanly.
-    std::array<bool, 8> prevPurged {}, nextPurged {};
-    for (const auto& s : previous.getChildWithName (kitIds::micSlots))
-    {
-        const auto idx = static_cast<int> (s.getProperty (kitIds::index, -1));
-        if (juce::isPositiveAndBelow (idx, 8))
-            prevPurged[static_cast<size_t> (idx)] = static_cast<bool> (s.getProperty (kitIds::purged, false));
-    }
-    for (const auto& s : kit.getChildWithName (kitIds::micSlots))
-    {
-        const auto idx = static_cast<int> (s.getProperty (kitIds::index, -1));
-        if (juce::isPositiveAndBelow (idx, 8))
-            nextPurged[static_cast<size_t> (idx)] = static_cast<bool> (s.getProperty (kitIds::purged, false));
-    }
-    const bool purgeChanged = prevPurged != nextPurged;
+    const bool purgeChanged = purgedSlots (previous) != purgedSlots (kit);
 
     std::vector<int> padsToLoad;
     for (int p = 0; p < engine::numPads; ++p)
@@ -340,12 +348,8 @@ void KitManager::applyStateNow (const juce::ValueTree& newKit, bool isNewKit, en
             for (const auto* id : { &kitIds::libraryName, &kitIds::fingerprint })
                 if (! padTree (p).hasProperty (*id) && before.hasProperty (*id))
                     padTree (p).setProperty (*id, before.getProperty (*id), nullptr);
-        const auto state = status[i].state;
-        const bool sameFormat = loaded[i] == nullptr || loaded[i]->storageFormat == loadFormat;
-        if (sameSound && sameFormat && ! purgeChanged &&
-            (state == PadState::ready || state == PadState::loading || state == PadState::empty))
+        if (keepsAudioLocked (p, before, padTree (p), isNewKit, purgeChanged, loadFormat))
             continue;
-        loaded[i] = nullptr;
         status[i] = {};
         covarianceCache[i] = {};
         padsToLoad.push_back (p);
@@ -353,6 +357,33 @@ void KitManager::applyStateNow (const juce::ValueTree& newKit, bool isNewKit, en
 
     // MEM-16: load most recently triggered pads first, then by pad index.
     for (const auto p : computeLoadOrder (padsToLoad))
+    {
+        const auto i = static_cast<size_t> (p);
+        if (! holdLoads || padTree (p).getProperty (kitIds::soundId).toString().isEmpty())
+        {
+            startLoading (p, loadFormat, loadMaxRr);
+            continue;
+        }
+        ++loadTicket[i]; // a load still running for this pad is out of date
+        loaded[i] = nullptr;
+        held[i] = true;
+        status[i].state = PadState::error;
+        status[i].soundName = padTree (p).getProperty (kitIds::soundName).toString();
+        status[i].message = "Not loaded: over the memory budget. Load the kit again, or choose a compact format";
+    }
+    publishSnapshot();
+}
+
+void KitManager::loadHeldPads (engine::StorageFormat loadFormat, int loadMaxRr)
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    std::vector<int> pads;
+    for (int p = 0; p < engine::numPads; ++p)
+        if (held[static_cast<size_t> (p)])
+            pads.push_back (p);
+    if (pads.empty())
+        return;
+    for (const auto p : computeLoadOrder (pads))
         startLoading (p, loadFormat, loadMaxRr);
     publishSnapshot();
 }
@@ -566,6 +597,7 @@ void KitManager::clearPad (int pad)
     p.removeAllChildren (nullptr);
     loaded[static_cast<size_t> (pad)] = nullptr;
     status[static_cast<size_t> (pad)] = {};
+    held[static_cast<size_t> (pad)] = false;
     ++loadTicket[static_cast<size_t> (pad)];
     publishSnapshot();
     userEdit();
@@ -576,7 +608,13 @@ void KitManager::startLoading (int pad, engine::StorageFormat loadFormat, int lo
     const auto p = padTree (pad);
     const auto soundId = p.getProperty (kitIds::soundId).toString();
     const auto ticket = ++loadTicket[static_cast<size_t> (pad)];
-    loaded[static_cast<size_t> (pad)] = nullptr;
+    held[static_cast<size_t> (pad)] = false;
+    // The same sound in another form (storage format, purged mics, RR limit) keeps playing from the old data until
+    // the new data is ready, so a reload is never a dropout (P-10). Another sound leaves the pad at once.
+    if (const auto& current = loaded[static_cast<size_t> (pad)];
+        current != nullptr &&
+        (current->soundId != soundId || current->libraryId != p.getProperty (kitIds::libraryId).toString()))
+        loaded[static_cast<size_t> (pad)] = nullptr;
     if (soundId.isEmpty())
     {
         status[static_cast<size_t> (pad)] = {};
@@ -713,6 +751,7 @@ void KitManager::startLoading (int pad, engine::StorageFormat loadFormat, int lo
                     }
                     else
                     {
+                        loaded[static_cast<size_t> (pad)] = nullptr;
                         s.state =
                             root.getChildFile ("library.json").existsAsFile() ? PadState::error : PadState::missing;
                         s.message = result.getErrorMessage();
@@ -795,7 +834,10 @@ void KitManager::publishSnapshot()
 
         const auto& sound = loaded[static_cast<size_t> (p)];
         if (sound == nullptr)
+        {
+            covarianceCache[static_cast<size_t> (p)] = {}; // it knows its sound by address, which may be used again
             continue;
+        }
         config.sound = sound;
         longest = std::max (longest, sound->longestSeconds);
 
@@ -1472,6 +1514,27 @@ size_t KitManager::estimateSoundLoadBytes (const juce::File& root, const juce::S
 size_t KitManager::estimateKitSwitchPeakBytes (const juce::ValueTree& targetKit, engine::StorageFormat fmt, int maxRr)
 {
     std::lock_guard<std::recursive_mutex> guard (lock);
+    return MemoryManager::processUsedBytes() + estimateNewBytesLocked (targetKit, fmt, maxRr, {});
+}
+
+// What setState() would load on top of the memory in use: pads that keep their audio do not count.
+size_t KitManager::estimateLoadBytes (const juce::ValueTree& newKit, bool isNewKit, engine::StorageFormat fmt,
+                                      int maxRr)
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    const bool purgeChanged = purgedSlots (kit) != purgedSlots (newKit);
+    std::array<bool, engine::numPads> skip {};
+    for (const auto& child : newKit)
+        if (const auto index = static_cast<int> (child.getProperty (kitIds::index, -1));
+            child.hasType (kitIds::pad) && juce::isPositiveAndBelow (index, engine::numPads))
+            skip[static_cast<size_t> (index)] =
+                keepsAudioLocked (index, padTree (index), child, isNewKit, purgeChanged, fmt);
+    return estimateNewBytesLocked (newKit, fmt, maxRr, skip);
+}
+
+size_t KitManager::estimateNewBytesLocked (const juce::ValueTree& targetKit, engine::StorageFormat fmt, int maxRr,
+                                           const std::array<bool, engine::numPads>& skipPads)
+{
     size_t additional = 0;
     std::vector<SoundCacheKey> counted;
 
@@ -1492,6 +1555,9 @@ size_t KitManager::estimateKitSwitchPeakBytes (const juce::ValueTree& targetKit,
     for (const auto& child : targetKit)
     {
         if (! child.hasType (kitIds::pad))
+            continue;
+        if (const auto index = static_cast<int> (child.getProperty (kitIds::index, -1));
+            juce::isPositiveAndBelow (index, engine::numPads) && skipPads[static_cast<size_t> (index)])
             continue;
         const auto soundId = child.getProperty (kitIds::soundId).toString();
         if (soundId.isEmpty())
@@ -1520,7 +1586,7 @@ size_t KitManager::estimateKitSwitchPeakBytes (const juce::ValueTree& targetKit,
             additional += engine::estimateSoundBytes (info->definition, def, fmt, purgedMics, maxRr);
     }
 
-    return MemoryManager::processUsedBytes() + additional;
+    return additional;
 }
 
 juce::String KitManager::getMemoryBanner() const
@@ -1677,7 +1743,7 @@ void KitManager::retryMissing()
     for (int p = 0; p < engine::numPads; ++p)
     {
         const auto state = status[static_cast<size_t> (p)].state;
-        if (state == PadState::missing || state == PadState::error)
+        if (! held[static_cast<size_t> (p)] && (state == PadState::missing || state == PadState::error))
         {
             libraries.erase (padTree (p).getProperty (kitIds::libraryRoot).toString()); // read the folder again
             startLoading (p);

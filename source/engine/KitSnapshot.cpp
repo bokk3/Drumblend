@@ -51,9 +51,18 @@ void SnapshotStore::collectGarbage()
                                      [&] (const KitSnapshot::Ptr& s) { return s.get() != newest && s.get() != used; }),
                      snapshots.end());
 
-    // A sound may go once no snapshot holds it and no voice plays it.
-    sounds.erase (std::remove_if (sounds.begin(), sounds.end(), [] (const SoundData::Ptr& s)
-                                  { return s->getReferenceCount() == 1 && s->activeVoices.load() == 0; }),
+    // A sound may go once none of the remaining snapshots holds it and no voice plays it. Its reference count says
+    // nothing here: the shared cache (MEM-12) and other instances hold references too, and wait for this one to go.
+    auto inSnapshot = [this] (const SoundData* sound)
+    {
+        for (const auto& s : snapshots)
+            for (const auto& pad : s->pads)
+                if (pad.sound.get() == sound)
+                    return true;
+        return false;
+    };
+    sounds.erase (std::remove_if (sounds.begin(), sounds.end(), [&] (const SoundData::Ptr& s)
+                                  { return s->activeVoices.load() == 0 && ! inSnapshot (s.get()); }),
                   sounds.end());
 }
 

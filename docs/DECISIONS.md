@@ -394,6 +394,15 @@ Decisions taken where the spec was silent, ambiguous or had to change. Newest at
   - **Remaining release gates (§18.4, owned by product owner):** final branding (Q11), JUCE commercial licence tier (Q20), code-signing certificates in GitHub Actions secrets, and manual host sign-off in `docs/HOST_TESTS.md`.
 - Spec refs: INS-01, INS-02, HOST-L03, §16.4..16.6, §18.4, §19
 
+## D-0062 — Over-budget restores, reloads and freeing sounds
+- Date: 2026-12-25
+- Context: An audit of M7 found that unused sounds were never freed, that an over-budget restore with the editor open left the old kit in place, and that a purge or format change silenced the pads while they reloaded.
+- Decision:
+  - **Freeing (ENG-30):** a `SnapshotStore` drops a sound when none of its own snapshots holds it and no voice plays it. The reference count is not used, because the shared cache and other instances hold references as well.
+  - **Over budget with the editor open (MEM-05):** `setState` applies the kit at once and holds back only the audio. The dialog's choices load the held pads. After *Cancel*, or when the dialog is never answered, those pads show "Not loaded" and the kit stays part of the project; Undo returns to the previous kit. A kit change that loads nothing never prompts.
+  - **Reloads (P-10):** a pad whose sound stays the same plays the old data until the new data is ready.
+- Spec refs: ENG-30, MEM-05, MEM-08, MEM-11, P-10, ST-01, T-MEM-5
+
 ## D-0061 — Studio Obsidian & Luminous Amber native JUCE 9 vector UI overhaul + embedded fonts
 - Date: 2026-12-12
 - Context: Supersedes D-0039's placeholder system-font fallback with bundled open-source typography and upgrades the visual design system to a modern flagship studio aesthetic without introducing WebView runtime dependencies or exceeding the 50 MB / 5% GUI CPU targets (§15.2).

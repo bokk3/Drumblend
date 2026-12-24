@@ -257,7 +257,15 @@ private:
                                           const juce::String& fingerprint);
     const std::map<juce::String, juce::String>& fingerprintIndex (const juce::File& root);
     void remapMicSlots (const juce::String& fromLibrary, const juce::String& toLibrary);
-    void applyStateNow (const juce::ValueTree& newKit, bool isNewKit, engine::StorageFormat loadFormat, int loadMaxRr);
+    void applyStateNow (const juce::ValueTree& newKit, bool isNewKit, engine::StorageFormat loadFormat, int loadMaxRr,
+                        bool holdLoads = false);
+    // True when a kit change leaves this pad's audio as it is; previousPad is the pad's tree before the change.
+    bool keepsAudioLocked (int pad, const juce::ValueTree& previousPad, const juce::ValueTree& newPad, bool isNewKit,
+                           bool purgeChanged, engine::StorageFormat loadFormat) const;
+    size_t estimateNewBytesLocked (const juce::ValueTree& targetKit, engine::StorageFormat fmt, int maxRr,
+                                   const std::array<bool, engine::numPads>& skipPads);
+    size_t estimateLoadBytes (const juce::ValueTree& newKit, bool isNewKit, engine::StorageFormat fmt, int maxRr);
+    void loadHeldPads (engine::StorageFormat loadFormat, int loadMaxRr);
     juce::Result assignSoundNow (int pad, const juce::File& libraryRoot, const juce::String& soundId,
                                  engine::StorageFormat loadFormat, int loadMaxRr);
     juce::StringArray purgedMicsForLibraryLocked (const juce::String& libraryId) const;
@@ -283,6 +291,7 @@ private:
     std::array<engine::SoundData::Ptr, engine::numPads> loaded;
     std::array<PadStatus, engine::numPads> status;
     std::array<std::uint64_t, engine::numPads> loadTicket {};
+    std::array<bool, engine::numPads> held {}; // sound not loaded: the over-budget prompt was not accepted (MEM-05)
     std::array<std::atomic<std::uint64_t>, engine::numPads> lastTriggerSeq {};
     std::atomic<std::uint64_t> triggerCounter { 0 };
     std::map<juce::String, LibraryInfo> libraries;

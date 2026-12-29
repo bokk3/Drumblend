@@ -376,6 +376,7 @@ SettingsPanel::SettingsPanel (EditorContext& c)
                               });
     };
     removeButton.setTooltip (strings::tipLibRemove);
+    removeButton.setColour (juce::TextButton::textColourOffId, theme::error.withAlpha (0.92f));
     removeButton.onClick = [this]
     {
         if (const auto* entry = selectedLibrary())
@@ -775,7 +776,10 @@ void SettingsPanel::resized()
         }
         placeRow (rows[i].first, rows[i].second);
         if (rows[i].second == voicesBox.get())
+        {
             voicesNote.setBounds (right.removeFromTop (14).withTrimmedLeft (120));
+            right.removeFromTop (6);
+        }
     }
     tooltipsButton.setBounds (right.removeFromTop (24));
     if (micEditor != nullptr)

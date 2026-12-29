@@ -434,7 +434,7 @@ int autoFill (KitManager& kit, const LibraryInfo& library)
         return false;
     };
 
-    int filled = 0;
+    std::vector<std::pair<int, juce::String>> assignments;
     for (int p = 0; p < engine::numPads; ++p)
     {
         if (kit.getPadProperty (p, kitIds::soundId).toString().isNotEmpty())
@@ -456,12 +456,12 @@ int autoFill (KitManager& kit, const LibraryInfo& library)
                     choice = &e;
                     break;
                 }
-        if (choice != nullptr && kit.assignSound (p, library.root, choice->id).wasOk())
+        if (choice != nullptr)
         {
             used.add (choice->id);
-            ++filled;
+            assignments.emplace_back (p, choice->id);
         }
     }
-    return filled;
+    return kit.assignSounds (library.root, assignments);
 }
 } // namespace drumblend::state::presets

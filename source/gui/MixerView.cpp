@@ -102,10 +102,12 @@ public:
         refresh();
     }
 
-    void setOptions (bool rack, bool isNarrow)
+    void setOptions (bool rack, bool isNarrow, int sharedRackHeight = -1)
     {
         showRack = rack;
         narrow = isNarrow;
+        if (sharedRackHeight >= 0)
+            uniformRackHeight = sharedRackHeight;
         for (auto& row : rackRows)
         {
             row.value->setVisible (showRack);
@@ -296,7 +298,8 @@ public:
         area.removeFromTop (4);
         if (showRack)
         {
-            auto rack = area.removeFromTop (preferredRackHeight());
+            const auto rackHeight = uniformRackHeight > 0 ? uniformRackHeight : preferredRackHeight();
+            auto rack = area.removeFromTop (rackHeight);
             for (auto& row : rackRows)
             {
                 auto r = rack.removeFromTop (14).reduced (0, 1);
@@ -343,6 +346,7 @@ private:
     std::vector<int> rackSlots;
     juce::String name;
     juce::Colour colour;
+    int uniformRackHeight = 0;
     bool showRack = true, narrow = false, selected = false, routingWarning = false;
 };
 
@@ -634,10 +638,14 @@ void MixerView::layoutStrips()
     const auto height =
         viewport.getHeight() - (viewport.isHorizontalScrollBarShown() ? viewport.getScrollBarThickness() : 0);
     stripHolder.setSize (16 * stripWidth, std::max (200, height));
+    int maxRackHeight = 0;
+    if (showRack)
+        for (const auto& strip : padStrips)
+            maxRackHeight = std::max (maxRackHeight, strip->preferredRackHeight());
     for (int p = 0; p < 16; ++p)
     {
         auto& strip = padStrips[static_cast<size_t> (p)];
-        strip->setOptions (showRack, narrow);
+        strip->setOptions (showRack, narrow, maxRackHeight);
         strip->setBounds (p * stripWidth, 0, stripWidth, stripHolder.getHeight());
     }
 }

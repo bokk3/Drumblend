@@ -481,6 +481,9 @@ void DrumBlendProcessor::handleControllers (const juce::MidiBuffer& midi) noexce
 {
     for (const auto metadata : midi)
     {
+        // RT-01: MidiMessageMetadata::getMessage() calls malloc for messages > 8 bytes (SysEx).
+        if (metadata.numBytes <= 0 || metadata.numBytes > 3)
+            continue;
         const auto message = metadata.getMessage();
         if (message.isController())
         {

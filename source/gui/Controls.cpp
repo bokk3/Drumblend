@@ -453,10 +453,11 @@ void ValueControl::paint (juce::Graphics& g)
             g.setColour (focus ? theme::accentBright : (hovered ? theme::lineBright : theme::line));
             g.drawEllipse (capBounds, 1.0f);
 
-            // Luminous value arc + subtle outer bloom.
+            // Luminous value arc + subtle outer bloom (suppressed when the parameter reads "Off", e.g. Decay = Off).
             const auto from = source != nullptr && source->isBipolar() ? (start + end) * 0.5f : start;
             const auto angle = start + normalised * (end - start);
-            if (std::abs (angle - from) > 0.005f)
+            const auto isOff = text.equalsIgnoreCase ("Off");
+            if (! isOff && std::abs (angle - from) > 0.005f)
             {
                 juce::Path arc;
                 arc.addCentredArc (centre.x, centre.y, radius, radius, 0.0f, std::min (from, angle),
@@ -494,21 +495,30 @@ void ValueControl::paint (juce::Graphics& g)
             {
                 const auto centre = t.getCentreX();
                 const auto x = t.getX() + fillWidth;
-                const auto seg = juce::Rectangle<float>::leftTopRightBottom (
-                    std::min (centre, x), t.getY() + 1.0f, std::max (centre, x), t.getBottom() - 1.0f);
-                g.setColour (active.withAlpha (0.82f));
-                g.fillRoundedRectangle (seg, 2.5f);
+                if (std::abs (x - centre) > 0.5f)
+                {
+                    const auto seg = juce::Rectangle<float>::leftTopRightBottom (
+                        std::min (centre, x), t.getY() + 1.0f, std::max (centre, x), t.getBottom() - 1.0f);
+                    g.setColour (active.darker (0.36f).withAlpha (0.92f));
+                    g.fillRoundedRectangle (seg, 2.5f);
+                    g.setColour (active.withAlpha (0.85f));
+                    g.drawHorizontalLine (juce::roundToInt (seg.getY()), seg.getX() + 1.5f,
+                                          std::max (seg.getX() + 1.5f, seg.getRight() - 1.5f));
+                }
+                // Crisp centre zero-reference tick for bipolar controls.
+                g.setColour (theme::lineBright.withAlpha (0.85f));
+                g.drawVerticalLine (juce::roundToInt (centre), t.getY() + 2.0f, t.getBottom() - 2.0f);
             }
             else if (fillWidth > 1.0f)
             {
                 const auto seg = t.withWidth (fillWidth).reduced (0.5f);
-                juce::ColourGradient grad (active.darker (0.28f).withAlpha (0.90f), seg.getX(), seg.getY(),
-                                           active.darker (0.12f).withAlpha (0.95f), seg.getRight(), seg.getY(), false);
+                juce::ColourGradient grad (active.darker (0.44f).withAlpha (0.94f), seg.getX(), seg.getY(),
+                                           active.darker (0.28f).withAlpha (0.96f), seg.getRight(), seg.getY(), false);
                 g.setGradientFill (grad);
                 g.fillRoundedRectangle (seg, cr - 0.5f);
-                // Crisp specular highlight along top of filled pill.
-                g.setColour (juce::Colours::white.withAlpha (0.20f));
-                g.drawHorizontalLine (juce::roundToInt (seg.getY() + 1.0f), seg.getX() + 2.0f,
+                // Luminous top rim preserves the studio amber/mic glow while keeping white text high-contrast.
+                g.setColour (active.brighter (0.18f).withAlpha (0.85f));
+                g.drawHorizontalLine (juce::roundToInt (seg.getY() + 0.5f), seg.getX() + 2.0f,
                                       std::max (seg.getX() + 2.0f, seg.getRight() - 2.0f));
             }
 

@@ -37,7 +37,7 @@ private:
     juce::TextButton previousButton { strings::previousKit }, nextButton { strings::nextKit }, presetButton,
         saveButton { strings::save }, undoButton { strings::undo }, redoButton { strings::redo };
     std::unique_ptr<juce::Button> settingsButton;
-    juce::Label cpuLabel, voicesLabel, ramLabel;
+    juce::Label cpuLabel, voicesLabel, ramLabel, outLabel;
     LevelMeter masterMeter;
     int frameCounter = 14; // the first frame fills in the numbers
 };

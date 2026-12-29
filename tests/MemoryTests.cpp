@@ -11,6 +11,7 @@
 #include "import/SourceScanner.h"
 #include "library/ManifestJson.h"
 #include "state/MemoryManager.h"
+#include "state/Presets.h"
 
 #include <cmath>
 #include <numbers>
@@ -610,4 +611,47 @@ TEST_CASE ("Over-budget headless policy, editor prompt, load order and M7 GUI (M
     };
     REQUIRE (rig.processor.getKit().assignSound (1, temp / "lib", "Kick_Deep").wasOk());
     CHECK (promptFired);
+}
+
+TEST_CASE ("Auto-fill enforces the memory budget with a single prompt (AUD-5)", "[memory][state]")
+{
+    TempFolder temp;
+    importer::demo::Spec spec;
+    importer::demo::generate (spec, temp / "src");
+    importer::ImportSession session;
+    session.sourceFolder = temp / "src";
+    session.libraryRoot = temp / "lib";
+    session.profile.outputMode = importer::OutputMode::consolidate;
+    REQUIRE (session.scan().wasOk());
+    session.suggestMics();
+    REQUIRE (session.analyse().wasOk());
+    REQUIRE (session.write().wasOk());
+
+    Rig rig;
+    auto& kit = rig.processor.getKit();
+    kit.setPadProperty (0, state::kitIds::padName, "Kick");
+    kit.setPadProperty (1, state::kitIds::padName, "Snare");
+    kit.setMemoryBudgetBytes (1024); // force over-budget across both sounds
+
+    state::LibraryInfo library;
+    REQUIRE (kit.getLibrary (temp / "lib", library));
+
+    int prompts = 0;
+    state::OverBudgetRequest request;
+    kit.onOverBudget = [&] (state::OverBudgetRequest req)
+    {
+        ++prompts;
+        request = std::move (req);
+    };
+
+    const auto filled = state::presets::autoFill (kit, library);
+    CHECK (filled == 2);
+    REQUIRE (prompts == 1); // single combined prompt for the entire batch
+    CHECK (kit.getPadStatus (0).state == state::PadState::error);
+    CHECK (kit.getPadStatus (1).state == state::PadState::error);
+
+    request.loadAnyway();
+    rig.settle();
+    CHECK (kit.getPadStatus (0).state == state::PadState::ready);
+    CHECK (kit.getPadStatus (1).state == state::PadState::ready);
 }

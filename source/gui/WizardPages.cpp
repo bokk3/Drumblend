@@ -985,6 +985,32 @@ juce::String MicsPage::summary() const
            strings::micsTitle;
 }
 
+void MicsPage::paint (juce::Graphics& g)
+{
+    if (micHeaderArea.isEmpty())
+        return;
+    auto r = micHeaderArea;
+    r.removeFromLeft (54); // include checkbox (26) + colour button (24) + gap (4)
+    g.setColour (theme::textSecondary.withAlpha (0.85f));
+    g.setFont (theme::font (10.5f));
+    auto drawCol =
+        [&g] (juce::Rectangle<int> col, const char* text, juce::Justification just = juce::Justification::centredLeft)
+    { g.drawText (text, col, just, true); };
+    drawCol (r.removeFromLeft (80), "ID");
+    r.removeFromLeft (4);
+    drawCol (r.removeFromLeft (120), "Name");
+    r.removeFromLeft (4);
+    drawCol (r.removeFromLeft (50), "Short");
+    r.removeFromLeft (4);
+    drawCol (r.removeFromLeft (96), "Role");
+    r.removeFromLeft (4);
+    r.removeFromRight (30); // up button
+    r.removeFromRight (4);
+    drawCol (r.removeFromRight (44), "Ref", juce::Justification::centred);
+    r.removeFromRight (4);
+    drawCol (r, "Default blend");
+}
+
 void MicsPage::resized()
 {
     auto area = getLocalBounds();
@@ -1001,6 +1027,7 @@ void MicsPage::resized()
     tokensTitle.setBounds (left.removeFromTop (20));
     tokenView.setBounds (left);
     micsTitle.setBounds (area.removeFromTop (20));
+    micHeaderArea = area.removeFromTop (16).withTrimmedRight (micView.getScrollBarThickness());
     micView.setBounds (area);
 
     const auto tokenWidth = tokenView.getWidth() - tokenView.getScrollBarThickness();
@@ -1212,6 +1239,7 @@ void LayersPage::syncControlsToSelection()
 
     const auto clusters = (perSound && ov != nullptr && ov->clusterCount >= 0) ? ov->clusterCount : setup.clusterCount;
     wordsEditor.setText (wordsOf (setup), false);
+    wordsEditor.moveCaretToTop (false);
     clustersEditor.setText (juce::String (clusters), false);
     takesEditor.setText (juce::String (setup.maxRoundRobins), false);
 
@@ -1690,15 +1718,24 @@ void LayersPage::paint (juce::Graphics& g)
         return;
 
     // Loudness scatter plot (GUI-53): x = hit sorted by loudness, y = measured LUFS, draggable cluster boundaries.
+    const auto ovIt = session.profile.layerSetup.soundOverrides.find (s->id);
+    const auto effectiveSource =
+        (ovIt != session.profile.layerSetup.soundOverrides.end() && ovIt->second.source.has_value())
+            ? *ovIt->second.source
+            : session.profile.layerSetup.source;
     auto plot = scatter.reduced (8, 8);
     auto hintArea = plot.removeFromBottom (16);
     plot.removeFromBottom (10);
     plot.removeFromTop (6);
     g.setColour (theme::textSecondary);
     g.setFont (theme::font (theme::textSmall));
-    g.drawText (strings::scatterHint, hintArea, juce::Justification::centredLeft, true);
+    const auto hintText =
+        effectiveSource == importer::LayerSource::loudness
+            ? juce::String (strings::scatterHint)
+            : juce::String::fromUTF8 ("Click a hit to select \xc2\xb7 drag velocity ranges on the right");
+    g.drawText (hintText, hintArea, juce::Justification::centredLeft, true);
 
-    auto axis = plot.removeFromLeft (38);
+    auto axis = plot.removeFromLeft (46);
     float minDb = 1.0e9f, maxDb = -1.0e9f;
     for (const auto h : s->hits)
         if (h < static_cast<int> (hitLoudness.size()) && hitLoudness[static_cast<size_t> (h)] > -119.0f)
@@ -1728,8 +1765,9 @@ void LayersPage::paint (juce::Graphics& g)
         g.drawHorizontalLine (juce::roundToInt (y), static_cast<float> (plot.getX()),
                               static_cast<float> (plot.getRight()));
         g.setColour (theme::textSecondary);
-        g.drawText (juce::String (juce::roundToInt (db)), axis.getX(), juce::roundToInt (y) - 7, axis.getWidth() - 4,
-                    14, juce::Justification::centredRight);
+        g.setFont (theme::monoFont (10.0f));
+        g.drawText (juce::String (juce::roundToInt (db)) + " dB", axis.getX(), juce::roundToInt (y) - 7,
+                    axis.getWidth() - 4, 14, juce::Justification::centredRight);
     }
 
     // Build hit -> layer map and sort hits by loudness for clear scatter display.
@@ -1749,11 +1787,6 @@ void LayersPage::paint (juce::Graphics& g)
         });
 
     // Draggable horizontal cluster boundaries (loudness mode).
-    const auto ovIt = session.profile.layerSetup.soundOverrides.find (s->id);
-    const auto effectiveSource =
-        (ovIt != session.profile.layerSetup.soundOverrides.end() && ovIt->second.source.has_value())
-            ? *ovIt->second.source
-            : session.profile.layerSetup.source;
     if (effectiveSource == importer::LayerSource::loudness && session.hasMeasuredLoudness())
     {
         const auto bounds = currentBoundaries (*s);
@@ -1857,7 +1890,7 @@ void LayersPage::mouseDown (const juce::MouseEvent& e)
     auto plot = scatter.reduced (8, 8);
     plot.removeFromBottom (26);
     plot.removeFromTop (6);
-    plot.removeFromLeft (38);
+    plot.removeFromLeft (46);
 
     float minDb = 1.0e9f, maxDb = -1.0e9f;
     for (const auto h : s->hits)
@@ -1968,7 +2001,7 @@ void LayersPage::mouseDrag (const juce::MouseEvent& e)
         auto plot = scatterArea().reduced (8, 8);
         plot.removeFromBottom (26);
         plot.removeFromTop (6);
-        plot.removeFromLeft (38);
+        plot.removeFromLeft (46);
         float minDb = 1.0e9f, maxDb = -1.0e9f;
         for (const auto h : s->hits)
             if (h < static_cast<int> (hitLoudness.size()) && hitLoudness[static_cast<size_t> (h)] > -119.0f)
@@ -2021,19 +2054,19 @@ void LayersPage::resized()
     area.removeFromTop (6);
 
     auto row2 = area.removeFromTop (26);
-    templateCaption.setBounds (row2.removeFromLeft (62));
-    templateBox.setBounds (row2.removeFromLeft (185));
+    templateCaption.setBounds (row2.removeFromLeft (60));
+    templateBox.setBounds (row2.removeFromLeft (146));
     row2.removeFromLeft (4);
-    saveTemplateButton.setBounds (row2.removeFromLeft (58));
-    row2.removeFromLeft (10);
-    wordsCaption.setBounds (row2.removeFromLeft (112));
-    wordsEditor.setBounds (row2.removeFromLeft (176));
+    saveTemplateButton.setBounds (row2.removeFromLeft (56));
     row2.removeFromLeft (8);
-    clustersCaption.setBounds (row2.removeFromLeft (108));
-    clustersEditor.setBounds (row2.removeFromLeft (42));
-    row2.removeFromLeft (8);
-    takesCaption.setBounds (row2.removeFromLeft (68));
-    takesEditor.setBounds (row2.removeFromLeft (42));
+    wordsCaption.setBounds (row2.removeFromLeft (98));
+    takesEditor.setBounds (row2.removeFromRight (42));
+    takesCaption.setBounds (row2.removeFromRight (66));
+    row2.removeFromRight (8);
+    clustersEditor.setBounds (row2.removeFromRight (42));
+    clustersCaption.setBounds (row2.removeFromRight (104));
+    row2.removeFromRight (8);
+    wordsEditor.setBounds (row2);
     area.removeFromTop (4);
 
     planInfo.setBounds (area.removeFromTop (22));
@@ -2046,9 +2079,16 @@ void LayersPage::resized()
     area.removeFromBottom (6);
     list.setBounds (area);
 
-    const auto btnW = actions.getWidth() / 6;
-    for (auto* b : { &mergeButton, &splitButton, &renameButton, &orderButton, &excludeHitButton, &moveHitButton })
-        b->setBounds (actions.removeFromLeft (btnW).reduced (2, 0));
+    // Give "Order by loudness" extra width so its label never crowds the button edges.
+    const auto totalW = actions.getWidth();
+    const auto orderW = std::max (118, totalW * 24 / 100);
+    const auto otherW = (totalW - orderW) / 5;
+    mergeButton.setBounds (actions.removeFromLeft (otherW).reduced (2, 0));
+    splitButton.setBounds (actions.removeFromLeft (otherW).reduced (2, 0));
+    renameButton.setBounds (actions.removeFromLeft (otherW).reduced (2, 0));
+    orderButton.setBounds (actions.removeFromLeft (orderW).reduced (2, 0));
+    excludeHitButton.setBounds (actions.removeFromLeft (otherW).reduced (2, 0));
+    moveHitButton.setBounds (actions.reduced (2, 0));
 }
 
 // =====================================================================================================================
@@ -2239,12 +2279,17 @@ void ValidatePage::refresh()
                              : juce::String (static_cast<int> (last.issues.size())) + " " + strings::acknowledge,
                          juce::dontSendNotification);
     resultLabel.setColour (juce::Label::textColourId,
-                           last.error.isNotEmpty() || last.blockingIssues > 0 ? theme::error : theme::textSecondary);
+                           last.error.isNotEmpty() || last.blockingIssues > 0
+                               ? theme::error
+                               : (groups.empty() && session.hasResult() ? theme::meterGreen : theme::textSecondary));
+    recommendedButton.setEnabled (! groups.empty());
+    groupList.setVisible (! groups.empty());
     groupList.updateContent();
     groupList.repaint();
     if (! groups.empty() && ! juce::isPositiveAndBelow (groupList.getSelectedRow(), static_cast<int> (groups.size())))
         groupList.selectRow (0);
     showGroup();
+    repaint();
     wizard.updateButtons();
 }
 
@@ -2423,6 +2468,28 @@ void ValidatePage::InstanceModel::listBoxItemDoubleClicked (int row, const juce:
         page.openSoundForIssue (issues[static_cast<size_t> (row)]);
 }
 
+void ValidatePage::paint (juce::Graphics& g)
+{
+    if (! groups.empty() || ! session.hasResult())
+        return;
+    const auto& last = lastOf (session);
+    if (last.error.isNotEmpty())
+        return;
+    auto body = getLocalBounds().withTrimmedTop (36);
+    const auto card = body.withSizeKeepingCentre (std::min (body.getWidth() - 32, 460), 96).toFloat();
+    theme::drawWell (g, card, 8.0f);
+    g.setColour (theme::meterGreen.withAlpha (0.45f));
+    g.drawRoundedRectangle (card, 8.0f, 1.0f);
+    g.setColour (theme::meterGreen);
+    g.setFont (theme::font (theme::textLarge, true));
+    g.drawText (juce::String::fromUTF8 ("\xe2\x9c\x93  ") + strings::noIssues,
+                card.reduced (16.0f, 12.0f).removeFromTop (32.0f), juce::Justification::centred);
+    g.setColour (theme::textSecondary);
+    g.setFont (theme::font (theme::textBody));
+    g.drawText ("All scanned audio files passed validation. Click Next to analyse.",
+                card.reduced (16.0f, 12.0f).withTrimmedTop (36.0f), juce::Justification::centred);
+}
+
 void ValidatePage::resized()
 {
     auto area = getLocalBounds();
@@ -2582,6 +2649,7 @@ public:
         trimSpec.name = strings::trimLabel;
         trimSpec.range = { -18.0f, 18.0f, 0.1f };
         trimSpec.defaultValue = cal.trimDb;
+        trimSpec.bipolar = true;
         trimSpec.get = [overrideOf, base, value = cal.trimDb] { return overrideOf (base + "trimDb", value); };
         trimSpec.set = [&s, id = sound.id, base, changed] (float v)
         {
@@ -2597,6 +2665,7 @@ public:
         offsetSpec.name = strings::offsetLabel;
         offsetSpec.range = { -480.0f, 480.0f, 0.01f };
         offsetSpec.defaultValue = static_cast<float> (cal.alignSamples);
+        offsetSpec.bipolar = true;
         offsetSpec.get = [overrideOf, base, value = static_cast<float> (cal.alignSamples)]
         { return overrideOf (base + "alignSamples", value); };
         offsetSpec.set = [&s, id = sound.id, base, changed] (float v)
@@ -2874,6 +2943,7 @@ void ReviewPage::refreshHitCorrection()
     offSpec.name = strings::hitOffsetLabel;
     offSpec.range = { -480.0f, 480.0f, 0.1f };
     offSpec.defaultValue = static_cast<float> (baseline.startOffset);
+    offSpec.bipolar = true;
     offSpec.get = [overrideOf, base, value = static_cast<float> (baseline.startOffset)]
     { return overrideOf (base + "startOffset", value); };
     offSpec.set = [this, soundId, base, changed] (float v)
@@ -2889,6 +2959,7 @@ void ReviewPage::refreshHitCorrection()
     gainSpec.name = strings::hitGainLabel;
     gainSpec.range = { -12.0f, 12.0f, 0.1f };
     gainSpec.defaultValue = baseline.gainDb;
+    gainSpec.bipolar = true;
     gainSpec.get = [overrideOf, base, value = baseline.gainDb] { return overrideOf (base + "gainDb", value); };
     gainSpec.set = [this, soundId, base, changed] (float v)
     {
@@ -2903,6 +2974,7 @@ void ReviewPage::refreshHitCorrection()
     dcSpec.name = strings::hitDcLabel;
     dcSpec.range = { -0.5f, 0.5f, 0.001f };
     dcSpec.defaultValue = baseline.dc;
+    dcSpec.bipolar = true;
     dcSpec.get = [overrideOf, base, value = baseline.dc] { return overrideOf (base + "dc", value); };
     dcSpec.set = [this, soundId, base, changed] (float v)
     {
@@ -3165,6 +3237,8 @@ WritePage::WritePage (ImportWizard& w)
                                    });
     };
     startButton.setTooltip (strings::tipStartImport);
+    startButton.setColour (juce::TextButton::buttonColourId, theme::accent);
+    startButton.setColour (juce::TextButton::textColourOffId, theme::onAccent);
     startButton.onClick = [this] { start(); };
     reportButton.setTooltip (strings::tipLibReport);
     reportButton.onClick = [this] { session.libraryRoot.getChildFile ("import-report.html").startAsProcess(); };

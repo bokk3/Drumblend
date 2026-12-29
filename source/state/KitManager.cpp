@@ -208,7 +208,7 @@ void KitManager::setState (const juce::ValueTree& newKit, bool isNewKit)
     auto loadMaxRr = maxRrOverride.load();
     const auto budget = getEffectiveBudgetBytes();
     const auto newBytes = estimateLoadBytes (newKit, isNewKit, loadFormat, loadMaxRr);
-    const auto projected = MemoryManager::processUsedBytes() + newBytes;
+    const auto projected = MemoryManager::processUsedBytes() + totalReservedBytes() + newBytes;
     // Nothing to load (an undo of a setting, for example) is never a reason to ask, however full the memory is.
     const auto budgetStatus = newBytes > 0 ? MemoryManager::evaluateBudget (projected, budget) : BudgetStatus::ok;
 
@@ -365,6 +365,7 @@ void KitManager::applyStateNow (const juce::ValueTree& newKit, bool isNewKit, en
             continue;
         }
         ++loadTicket[i]; // a load still running for this pad is out of date
+        reservedBytes[i] = 0;
         loaded[i] = nullptr;
         held[i] = true;
         status[i].state = PadState::error;
@@ -488,8 +489,8 @@ juce::Result KitManager::assignSound (int pad, const juce::File& libraryRoot, co
     auto loadMaxRr = maxRrOverride.load();
     const auto budget = getEffectiveBudgetBytes();
     const auto estimatedAdd = estimateSoundLoadBytes (libraryRoot, soundId, loadFormat, loadMaxRr);
-    const auto projected = MemoryManager::processUsedBytes() + estimatedAdd;
-    const auto budgetStatus = MemoryManager::evaluateBudget (projected, budget);
+    const auto projected = MemoryManager::processUsedBytes() + totalReservedBytes() + estimatedAdd;
+    const auto budgetStatus = estimatedAdd > 0 ? MemoryManager::evaluateBudget (projected, budget) : BudgetStatus::ok;
 
     if (budgetStatus != BudgetStatus::ok)
     {
@@ -554,6 +555,179 @@ juce::Result KitManager::assignSound (int pad, const juce::File& libraryRoot, co
     return assignSoundNow (pad, libraryRoot, soundId, loadFormat, loadMaxRr);
 }
 
+int KitManager::assignSounds (const juce::File& libraryRoot,
+                              const std::vector<std::pair<int, juce::String>>& assignments)
+{
+    if (assignments.empty())
+        return 0;
+
+    collectGarbage();
+    auto loadFormat = storageFormat.load();
+    auto loadMaxRr = maxRrOverride.load();
+    const auto budget = getEffectiveBudgetBytes();
+
+    // Estimate the combined RAM footprint of all unique sounds in this batch once (AUD-5).
+    auto estimateBatch = [&] (engine::StorageFormat fmt, int maxRr) -> size_t
+    {
+        std::lock_guard<std::recursive_mutex> guard (lock);
+        const auto* info = cachedLibrary (libraryRoot);
+        if (info == nullptr)
+            return 0;
+        const auto purgedMics = purgedMicsForLibraryLocked (info->definition.id);
+        const auto purgedSig = SoundCacheKey::makePurgedSignature (purgedMics);
+        size_t total = 0;
+        std::vector<SoundCacheKey> counted;
+        for (const auto& [pad, soundId] : assignments)
+        {
+            if (! juce::isPositiveAndBelow (pad, engine::numPads) || soundId.isEmpty())
+                continue;
+            const auto entry = std::find_if (info->index.sounds.begin(), info->index.sounds.end(),
+                                             [&] (const library::IndexEntry& e) { return e.id == soundId; });
+            if (entry == info->index.sounds.end())
+                continue;
+            const SoundCacheKey key {
+                libraryRoot.getFullPathName(), info->definition.id, soundId, fmt, purgedSig, maxRr
+            };
+            if (memoryManager->contains (key) ||
+                std::any_of (counted.begin(), counted.end(),
+                             [&] (const SoundCacheKey& k) { return ! (k < key) && ! (key < k); }))
+                continue;
+            counted.push_back (key);
+            if (const auto* def = cachedSoundDefinitionLocked (libraryRoot, *entry, true))
+                total += engine::estimateSoundBytes (info->definition, *def, fmt, purgedMics, maxRr);
+        }
+        return total;
+    };
+
+    const auto estimatedAdd = estimateBatch (loadFormat, loadMaxRr);
+    const auto projected = MemoryManager::processUsedBytes() + totalReservedBytes() + estimatedAdd;
+    const auto budgetStatus = estimatedAdd > 0 ? MemoryManager::evaluateBudget (projected, budget) : BudgetStatus::ok;
+
+    bool holdLoads = false;
+    std::function<void (OverBudgetRequest)> promptCb;
+    if (budgetStatus != BudgetStatus::ok)
+    {
+        {
+            std::lock_guard<std::recursive_mutex> guard (lock);
+            promptCb = onOverBudget;
+        }
+        if (promptCb != nullptr)
+        {
+            holdLoads = true;
+        }
+        else if (budgetStatus == BudgetStatus::overHardLimit)
+        {
+            const auto policy = overBudgetPolicy.load();
+            if (policy == engine::OverBudgetPolicy::reduceRrThenInt16)
+            {
+                loadMaxRr = 2;
+                if (MemoryManager::processUsedBytes() + totalReservedBytes() + estimateBatch (loadFormat, loadMaxRr) >
+                    MemoryManager::hardLimitBytes())
+                    loadFormat = engine::StorageFormat::int16;
+                std::lock_guard<std::recursive_mutex> guard (lock);
+                memoryBanner = "Memory limit reached: reduced round robins / compact format applied (MEM-06).";
+            }
+            else if (policy == engine::OverBudgetPolicy::compactFormat)
+            {
+                loadFormat = engine::StorageFormat::int16;
+                std::lock_guard<std::recursive_mutex> guard (lock);
+                memoryBanner = "Memory limit reached: loaded in Int16 Eco format (MEM-06).";
+            }
+        }
+    }
+
+    int assignedCount = 0;
+    {
+        std::lock_guard<std::recursive_mutex> guard (lock);
+        const auto* info = cachedLibrary (libraryRoot);
+        if (info == nullptr)
+            return 0;
+
+        std::vector<int> padsToLoad;
+        for (const auto& [pad, soundId] : assignments)
+        {
+            if (! juce::isPositiveAndBelow (pad, engine::numPads) || soundId.isEmpty())
+                continue;
+            const auto entry = std::find_if (info->index.sounds.begin(), info->index.sounds.end(),
+                                             [&] (const library::IndexEntry& e) { return e.id == soundId; });
+            if (entry == info->index.sounds.end())
+                continue;
+            if (assignMicSlots (info->definition, entry->mics).failed())
+                continue;
+
+            auto p = padTree (pad);
+            if (p.getProperty (kitIds::soundId).toString() != soundId ||
+                p.getProperty (kitIds::libraryId).toString() != info->definition.id)
+                p.removeAllChildren (nullptr);
+            p.setProperty (kitIds::libraryRoot, libraryRoot.getFullPathName(), nullptr);
+            p.setProperty (kitIds::libraryId, info->definition.id, nullptr);
+            p.setProperty (kitIds::soundId, soundId, nullptr);
+            p.setProperty (kitIds::soundName, entry->name, nullptr);
+            covarianceCache[static_cast<size_t> (pad)] = {};
+            padsToLoad.push_back (pad);
+            ++assignedCount;
+        }
+
+        if (assignedCount == 0)
+            return 0;
+
+        for (const auto pad : computeLoadOrder (padsToLoad))
+        {
+            const auto i = static_cast<size_t> (pad);
+            if (holdLoads)
+            {
+                ++loadTicket[i];
+                reservedBytes[i] = 0;
+                loaded[i] = nullptr;
+                held[i] = true;
+                status[i].state = PadState::error;
+                status[i].soundName = padTree (pad).getProperty (kitIds::soundName).toString();
+                status[i].message =
+                    "Not loaded: over the memory budget. Load the kit again, or choose a compact format";
+            }
+            else
+            {
+                startLoading (pad, loadFormat, loadMaxRr);
+            }
+        }
+        publishSnapshot();
+    }
+
+    userEdit();
+
+    if (holdLoads && promptCb != nullptr)
+    {
+        OverBudgetRequest req;
+        req.projectedBytes = projected;
+        req.budgetBytes = budget;
+        req.hardLimitBytes = MemoryManager::hardLimitBytes();
+        req.currentFormat = loadFormat;
+        req.loadAnyway = [this, loadFormat, loadMaxRr] { loadHeldPads (loadFormat, loadMaxRr); };
+        req.switchFormat = [this, loadMaxRr] (engine::StorageFormat fmt)
+        {
+            setStorageFormat (fmt);
+            if (onCompactFormatChosen != nullptr)
+                onCompactFormatChosen (fmt);
+            loadHeldPads (fmt, loadMaxRr);
+        };
+        req.purgeUnusedMics = [this, loadFormat, loadMaxRr]
+        {
+            if (findUnusedMicSlots != nullptr)
+                purgeMicSlots (findUnusedMicSlots());
+            loadHeldPads (loadFormat, loadMaxRr);
+        };
+        req.limitRoundRobins = [this, loadFormat] (int maxRr)
+        {
+            setMaxRoundRobinsOverride (maxRr);
+            loadHeldPads (loadFormat, std::max (0, maxRr));
+        };
+        req.cancel = [] {};
+        promptCb (std::move (req));
+    }
+
+    return assignedCount;
+}
+
 juce::Result KitManager::assignSoundNow (int pad, const juce::File& libraryRoot, const juce::String& soundId,
                                          engine::StorageFormat loadFormat, int loadMaxRr)
 {
@@ -596,6 +770,7 @@ void KitManager::clearPad (int pad)
         p.removeProperty (*id, nullptr);
     p.removeAllChildren (nullptr);
     loaded[static_cast<size_t> (pad)] = nullptr;
+    reservedBytes[static_cast<size_t> (pad)] = 0;
     status[static_cast<size_t> (pad)] = {};
     held[static_cast<size_t> (pad)] = false;
     ++loadTicket[static_cast<size_t> (pad)];
@@ -608,6 +783,7 @@ void KitManager::startLoading (int pad, engine::StorageFormat loadFormat, int lo
     const auto p = padTree (pad);
     const auto soundId = p.getProperty (kitIds::soundId).toString();
     const auto ticket = ++loadTicket[static_cast<size_t> (pad)];
+    reservedBytes[static_cast<size_t> (pad)] = 0;
     held[static_cast<size_t> (pad)] = false;
     // The same sound in another form (storage format, purged mics, RR limit) keeps playing from the old data until
     // the new data is ready, so a reload is never a dropout (P-10). Another sound leaves the pad at once.
@@ -625,6 +801,26 @@ void KitManager::startLoading (int pad, engine::StorageFormat loadFormat, int lo
         PadState::loading, p.getProperty (kitIds::soundName).toString(), {}, false, 0, 0.0f
     };
     const juce::File storedRoot (p.getProperty (kitIds::libraryRoot).toString());
+    if (const auto* info =
+            libraries.count (storedRoot.getFullPathName()) > 0 ? &libraries.at (storedRoot.getFullPathName()) : nullptr)
+    {
+        const auto entry = std::find_if (info->index.sounds.begin(), info->index.sounds.end(),
+                                         [&] (const library::IndexEntry& e) { return e.id == soundId; });
+        if (entry != info->index.sounds.end())
+        {
+            const auto purgedMics = purgedMicsForLibraryLocked (info->definition.id);
+            const SoundCacheKey key { storedRoot.getFullPathName(),
+                                      info->definition.id,
+                                      soundId,
+                                      loadFormat,
+                                      SoundCacheKey::makePurgedSignature (purgedMics),
+                                      loadMaxRr };
+            if (! memoryManager->contains (key))
+                if (const auto* def = cachedSoundDefinitionLocked (storedRoot, *entry, false))
+                    reservedBytes[static_cast<size_t> (pad)] =
+                        engine::estimateSoundBytes (info->definition, *def, loadFormat, purgedMics, loadMaxRr);
+        }
+    }
     const auto libraryId = p.getProperty (kitIds::libraryId).toString();
     const auto libraryName = p.getProperty (kitIds::libraryName).toString();
     const auto storedFingerprint = p.getProperty (kitIds::fingerprint).toString();
@@ -691,7 +887,11 @@ void KitManager::startLoading (int pad, engine::StorageFormat loadFormat, int lo
                     if (entry == info->index.sounds.end())
                         result = juce::Result::fail ("Sound " + resolvedId + " not found");
                     else
+                    {
                         result = library::manifest::readFile (root.getChildFile (entry->manifestPath), definition);
+                        if (result.wasOk())
+                            soundDefinitions[root.getFullPathName() + "|" + resolvedId] = definition;
+                    }
                 }
             }
 
@@ -722,6 +922,7 @@ void KitManager::startLoading (int pad, engine::StorageFormat loadFormat, int lo
                 std::lock_guard<std::recursive_mutex> guard (lock);
                 if (loadTicket[static_cast<size_t> (pad)] == ticket) // still the sound this pad wants
                 {
+                    reservedBytes[static_cast<size_t> (pad)] = 0;
                     auto& s = status[static_cast<size_t> (pad)];
                     if (result.wasOk() && sound != nullptr)
                     {
@@ -1485,6 +1686,34 @@ void KitManager::setMaxRoundRobinsOverride (int maxRr)
     publishSnapshot();
 }
 
+size_t KitManager::totalReservedBytesLocked() const noexcept
+{
+    size_t sum = 0;
+    for (const auto bytes : reservedBytes)
+        sum += bytes;
+    return sum;
+}
+
+size_t KitManager::totalReservedBytes() const noexcept
+{
+    std::lock_guard<std::recursive_mutex> guard (lock);
+    return totalReservedBytesLocked();
+}
+
+const library::SoundDefinition*
+KitManager::cachedSoundDefinitionLocked (const juce::File& root, const library::IndexEntry& entry, bool allowDiskRead)
+{
+    const auto key = root.getFullPathName() + "|" + entry.id;
+    if (const auto it = soundDefinitions.find (key); it != soundDefinitions.end())
+        return &it->second;
+    if (! allowDiskRead)
+        return nullptr;
+    library::SoundDefinition def;
+    if (library::manifest::readFile (root.getChildFile (entry.manifestPath), def).failed())
+        return nullptr;
+    return &(soundDefinitions[key] = std::move (def));
+}
+
 size_t KitManager::estimateSoundLoadBytes (const juce::File& root, const juce::String& soundId,
                                            engine::StorageFormat fmt, int maxRr)
 {
@@ -1505,16 +1734,14 @@ size_t KitManager::estimateSoundLoadBytes (const juce::File& root, const juce::S
                               maxRr };
     if (memoryManager->contains (key))
         return 0; // already in process-wide shared cache (MEM-08, MEM-12)
-    library::SoundDefinition def;
-    if (library::manifest::readFile (root.getChildFile (entry->manifestPath), def).failed())
-        return 0;
-    return engine::estimateSoundBytes (info->definition, def, fmt, purgedMics, maxRr);
+    const auto* def = cachedSoundDefinitionLocked (root, *entry, true);
+    return def != nullptr ? engine::estimateSoundBytes (info->definition, *def, fmt, purgedMics, maxRr) : 0;
 }
 
 size_t KitManager::estimateKitSwitchPeakBytes (const juce::ValueTree& targetKit, engine::StorageFormat fmt, int maxRr)
 {
     std::lock_guard<std::recursive_mutex> guard (lock);
-    return MemoryManager::processUsedBytes() + estimateNewBytesLocked (targetKit, fmt, maxRr, {});
+    return MemoryManager::processUsedBytes() + estimateNewBytesLocked (targetKit, fmt, maxRr, {}, true);
 }
 
 // What setState() would load on top of the memory in use: pads that keep their audio do not count.
@@ -1529,11 +1756,12 @@ size_t KitManager::estimateLoadBytes (const juce::ValueTree& newKit, bool isNewK
             child.hasType (kitIds::pad) && juce::isPositiveAndBelow (index, engine::numPads))
             skip[static_cast<size_t> (index)] =
                 keepsAudioLocked (index, padTree (index), child, isNewKit, purgeChanged, fmt);
-    return estimateNewBytesLocked (newKit, fmt, maxRr, skip);
+    // D-0047 / AUD-7: undo/redo uses in-memory cached sound manifests only (never blocks on disk I/O).
+    return estimateNewBytesLocked (newKit, fmt, maxRr, skip, isNewKit);
 }
 
 size_t KitManager::estimateNewBytesLocked (const juce::ValueTree& targetKit, engine::StorageFormat fmt, int maxRr,
-                                           const std::array<bool, engine::numPads>& skipPads)
+                                           const std::array<bool, engine::numPads>& skipPads, bool allowDiskRead)
 {
     size_t additional = 0;
     std::vector<SoundCacheKey> counted;
@@ -1563,7 +1791,10 @@ size_t KitManager::estimateNewBytesLocked (const juce::ValueTree& targetKit, eng
         if (soundId.isEmpty())
             continue;
         const juce::File root (child.getProperty (kitIds::libraryRoot).toString());
-        const auto* info = cachedLibrary (root);
+        const auto* info =
+            allowDiskRead
+                ? cachedLibrary (root)
+                : (libraries.count (root.getFullPathName()) > 0 ? &libraries.at (root.getFullPathName()) : nullptr);
         if (info == nullptr)
             continue;
         const auto entry = std::find_if (info->index.sounds.begin(), info->index.sounds.end(),
@@ -1581,9 +1812,8 @@ size_t KitManager::estimateNewBytesLocked (const juce::ValueTree& targetKit, eng
                                                           { return ! (k < key) && ! (key < k); }))
             continue; // count shared sounds once (MEM-08)
         counted.push_back (key);
-        library::SoundDefinition def;
-        if (library::manifest::readFile (root.getChildFile (entry->manifestPath), def).wasOk())
-            additional += engine::estimateSoundBytes (info->definition, def, fmt, purgedMics, maxRr);
+        if (const auto* def = cachedSoundDefinitionLocked (root, *entry, allowDiskRead))
+            additional += engine::estimateSoundBytes (info->definition, *def, fmt, purgedMics, maxRr);
     }
 
     return additional;
@@ -1759,6 +1989,7 @@ void KitManager::refreshLibraries()
     {
         std::lock_guard<std::recursive_mutex> guard (lock);
         libraries.clear();
+        soundDefinitions.clear();
         fingerprints.clear();
         memoryManager->invalidateAll();
 

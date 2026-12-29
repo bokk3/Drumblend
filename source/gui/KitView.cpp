@@ -417,6 +417,7 @@ void KitView::resized()
         const auto rightWidth = std::clamp (p.getWidth() * 35 / 100, 224, 250);
         auto knobRow = p.removeFromLeft (std::min (p.getWidth() - rightWidth - 6, 9 * 58));
         const auto knobWidth = knobRow.getWidth() / 9;
+        chokeTimeKnob->setLabel (knobWidth < 52 ? strings::choke : strings::chokeTime);
         for (auto* k :
              { tuneKnob, fineKnob, startKnob, attackKnob, holdKnob, decayKnob, releaseKnob, chokeTimeKnob, polyKnob })
             k->setBounds (knobRow.removeFromLeft (knobWidth));
@@ -448,7 +449,10 @@ void KitView::resized()
     {
         auto m = mapBox.reduced (8, 6);
         auto header = m.removeFromTop (16);
-        mapTitle.setBounds (header.removeFromLeft (160));
+        mapTitle.setBounds (header.removeFromLeft (150));
+        mapHint.setText (header.getWidth() < 260 ? juce::String::fromUTF8 ("drag boundaries \xc2\xb7 click layer")
+                                                 : juce::String (strings::mapHint),
+                         juce::dontSendNotification);
         mapHint.setBounds (header);
         velocityMap.setBounds (m);
     }

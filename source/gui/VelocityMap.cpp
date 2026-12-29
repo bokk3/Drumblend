@@ -140,12 +140,21 @@ void VelocityMicMap::paint (juce::Graphics& g)
     {
         const auto top = velocityToY (static_cast<float> (row.hi + 1));
         const auto bottom = velocityToY (static_cast<float> (row.lo));
-        auto r = juce::Rectangle<float> (area.getX(), top, area.getWidth(), bottom - top).reduced (1.5f, 1.5f);
+        const auto full = juce::Rectangle<float> (area.getX(), top, area.getWidth(), bottom - top).reduced (1.5f, 1.5f);
+        auto r = full;
         juce::ColourGradient rowGrad (row.overridden ? theme::bg2Top : theme::bg2.darker (0.12f), r.getX(), r.getY(),
                                       row.overridden ? theme::bg2.darker (0.10f) : theme::bg1, r.getX(), r.getBottom(),
                                       false);
         g.setGradientFill (rowGrad);
         g.fillRoundedRectangle (r, 4.0f);
+
+        // Paint live hit flash behind the mic bar so stacked mic colours stay vibrant and legible.
+        const auto rowFlash = row.layer == lastLayer ? context.getLayerFlash (context.getSelectedPad()) : 0.0f;
+        if (rowFlash > 0.0f)
+        {
+            g.setColour (theme::accent.withAlpha (0.24f * rowFlash));
+            g.fillRoundedRectangle (full, 4.0f);
+        }
 
         // Name and velocity range.
         auto nameArea = r.removeFromLeft (nameWidth).reduced (7.0f, 0.0f);
@@ -224,7 +233,6 @@ void VelocityMicMap::paint (juce::Graphics& g)
         g.setColour (theme::bg0.withAlpha (0.6f));
         g.drawRoundedRectangle (bar, 4.0f, 1.0f);
 
-        const auto full = juce::Rectangle<float> (area.getX(), top, area.getWidth(), bottom - top).reduced (1.5f, 1.5f);
         if (! row.enabled)
         {
             // GUI-15: disabled layers are hatched.
@@ -235,10 +243,10 @@ void VelocityMicMap::paint (juce::Graphics& g)
                 g.drawLine (hx, full.getBottom(), hx + full.getHeight(), full.getY(), 2.0f);
             g.restoreState();
         }
-        if (row.layer == lastLayer && context.getLayerFlash (context.getSelectedPad()) > 0.0f)
+        if (rowFlash > 0.0f)
         {
-            g.setColour (theme::accent.withAlpha (0.30f * context.getLayerFlash (context.getSelectedPad())));
-            g.fillRoundedRectangle (full, 4.0f);
+            g.setColour (theme::accentBright.withAlpha (0.55f * rowFlash));
+            g.drawRoundedRectangle (full, 4.0f, 1.4f);
         }
         if (row.layer == editLayer)
         {
@@ -271,7 +279,8 @@ void VelocityMicMap::paint (juce::Graphics& g)
         g.setColour (theme::accentBright);
         g.fillPath (arrow);
 
-        const auto pill = juce::Rectangle<float> (area.getRight() - tagWidth - 32.0f, y - 16.0f, 28.0f, 14.0f);
+        const auto pillY = std::clamp (y - 7.0f, area.getY() + 2.0f, area.getBottom() - 16.0f);
+        const auto pill = juce::Rectangle<float> (area.getRight() - tagWidth - 32.0f, pillY, 28.0f, 14.0f);
         g.setColour (theme::bg0.withAlpha (0.9f));
         g.fillRoundedRectangle (pill, 3.5f);
         g.setColour (theme::accent.withAlpha (0.85f));

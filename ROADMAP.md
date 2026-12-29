@@ -50,8 +50,10 @@ Consolidates:
 
 - [x] **WL-1 — Parameterise brand identity across CMake & installers** (`9a7812f`, `dd4238a`): `DB_COMPANY_NAME`, `DB_PRODUCT_NAME`, `DB_BUNDLE_ID`, `DB_MANUFACTURER_CODE`, `DB_PLUGIN_CODE`, and Windows `WIN_APP_ID`.
 - [x] **WL-2 — Per-studio signed release workflow** (`9a7812f`): `.github/workflows/studio-release.yml` + `docs/WHITE_LABEL.md` using GitHub Environments and private downloadable delivery bundles.
-- [ ] **WL-3 — Windows Authenticode code signing**: provision a Windows EV/OV code-signing certificate (`WIN_CERT_PFX_BASE64` + `WIN_CERT_PASSWORD`) or migrate Windows signing to Azure Trusted Signing; verify signed `.vst3` + `.exe` + Setup `.exe` SmartScreen posture and switch `require_windows_signing` default to `true`.
-- [ ] **WL-4 — Multi-studio co-installation smoke test**: create two test studio environments, run `studio-release`, and verify both branded plug-ins coexist cleanly in Logic Pro & FL Studio without colliding AU/VST3 IDs, presets, or uninstallers.
+- [x] **WL-3a — Dual Windows signing & cryptographic verification pipeline** (`packaging/windows/sign_windows.ps1`, `packaging/macos/build_pkg.sh`, `.github/workflows/build.yml`, `.github/workflows/studio-release.yml`): supports both **Azure Trusted Signing** and **PFX `signtool`** with automatic `signtool verify /pa`, `codesign --verify --deep --strict`, `pkgutil --check-signature`, and `xcrun stapler validate`.
+- [x] **WL-4a — Studio onboarding CLI & co-installation collision checker** (`packaging/onboard_studio.py`): zero-dependency CLI to validate studio IDs (also wired into `studio-release.yml` pre-flight), generate unique `WIN_APP_ID` GUIDs, provision GitHub Environments via `gh`, and verify zero ID/path collisions across multiple studio profiles.
+- [ ] **WL-3b (Manual/Account) — Provision Windows signing credentials**: add Azure Trusted Signing secrets (`AZURE_TRUSTED_SIGNING_*`) or PFX secrets (`WIN_CERT_PFX_*`) in GitHub Settings -> Secrets and flip `require_windows_signing` default to `true`.
+- [ ] **WL-4b (Manual/DAW) — Live multi-studio co-installation test**: provision two test studio environments with `onboard_studio.py`, run `studio-release`, and verify both branded plug-ins coexist cleanly in Logic Pro & FL Studio.
 
 ---
 

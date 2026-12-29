@@ -121,6 +121,43 @@ jobs:
           auval -v aumu "${AU_SUBTYPE}" "${AU_MANUFACTURER}"
           ./pluginval.app/Contents/MacOS/pluginval --strictness-level 10 --skip-gui-tests --validate "$HOME/Library/Audio/Plug-Ins/Components/${PRODUCT_NAME}.component"
 
+      - name: Detect Windows signing mode (release tags)
+        id: win_sign
+        if: runner.os == 'Windows' && env.RELEASE_BUILD == 'true'
+        shell: pwsh
+        env:
+          AZURE_EP: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          AZURE_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          PFX_B64: ${{ secrets.WIN_CERT_PFX_BASE64 }}
+          PFX_PASS: ${{ secrets.WIN_CERT_PASSWORD }}
+        run: |
+          $mode = "none"
+          if (-not [string]::IsNullOrEmpty($env:AZURE_EP) -and -not [string]::IsNullOrEmpty($env:AZURE_SECRET)) {
+            $mode = "azure"
+          } elseif (-not [string]::IsNullOrEmpty($env:PFX_B64) -and -not [string]::IsNullOrEmpty($env:PFX_PASS)) {
+            $mode = "pfx"
+          }
+          "mode=$mode" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Output "Windows signing mode: $mode"
+
+      - name: Sign Windows binaries (Azure Trusted Signing)
+        if: runner.os == 'Windows' && env.RELEASE_BUILD == 'true' && steps.win_sign.outputs.mode == 'azure'
+        uses: azure/trusted-signing-action@v0.5.7
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_TRUSTED_SIGNING_PROFILE }}
+          files: |
+            build/${{ env.TARGET_NAME }}_artefacts/${{ env.BUILD_TYPE }}/VST3/${{ env.PRODUCT_NAME }}.vst3/Contents/x86_64-win/${{ env.PRODUCT_NAME }}.vst3
+            build/${{ env.TARGET_NAME }}_artefacts/${{ env.BUILD_TYPE }}/Standalone/${{ env.PRODUCT_NAME }}.exe
+            build/drumblend-import_artefacts/${{ env.BUILD_TYPE }}/drumblend-import.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
       - name: Package Windows installer (release tags)
         if: runner.os == 'Windows' && env.RELEASE_BUILD == 'true'
         shell: pwsh
@@ -131,30 +168,48 @@ jobs:
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
           $version = "${{ github.ref_name }}".TrimStart("v")
-          $pfxPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
-          $canSign = -not [string]::IsNullOrEmpty($env:WIN_CERT_PFX_BASE64) -and -not [string]::IsNullOrEmpty($env:WIN_CERT_PASSWORD)
-          if ($canSign) {
-            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String(($env:WIN_CERT_PFX_BASE64 -replace '\s','')))
-            foreach ($bin in @(
-              "build\$($env:TARGET_NAME)_artefacts\$($env:BUILD_TYPE)\VST3\$($env:PRODUCT_NAME).vst3\Contents\x86_64-win\$($env:PRODUCT_NAME).vst3",
-              "build\$($env:TARGET_NAME)_artefacts\$($env:BUILD_TYPE)\Standalone\$($env:PRODUCT_NAME).exe",
-              "build\drumblend-import_artefacts\$($env:BUILD_TYPE)\drumblend-import.exe"
-            )) {
-              if (Test-Path $bin) {
-                signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfxPath /p $env:WIN_CERT_PASSWORD $bin
-              }
-            }
-          } else {
-            Write-Output "::warning::Windows code signing skipped (WIN_CERT_PFX_BASE64 / WIN_CERT_PASSWORD not configured); installer will be unsigned."
+          $binaries = @(
+            "build\$($env:TARGET_NAME)_artefacts\$($env:BUILD_TYPE)\VST3\$($env:PRODUCT_NAME).vst3\Contents\x86_64-win\$($env:PRODUCT_NAME).vst3",
+            "build\$($env:TARGET_NAME)_artefacts\$($env:BUILD_TYPE)\Standalone\$($env:PRODUCT_NAME).exe",
+            "build\drumblend-import_artefacts\$($env:BUILD_TYPE)\drumblend-import.exe"
+          )
+          if ("${{ steps.win_sign.outputs.mode }}" -eq "pfx") {
+            & packaging\windows\sign_windows.ps1 -Files $binaries -RequireSigning
+          } elseif ("${{ steps.win_sign.outputs.mode }}" -eq "none") {
+            Write-Output "::warning::Windows code signing skipped (no Azure Trusted Signing or PFX secrets configured); installer will be unsigned."
           }
           $root = (Get-Location).Path
           $appId = $env:WIN_APP_ID.Trim('{}')
           iscc "/DAppName=$env:PRODUCT_NAME" "/DTargetName=$env:TARGET_NAME" "/DCompanyName=$env:COMPANY_NAME" "/DAppId=$appId" "/DAppVersion=$version" "/DBuildDir=$root\build" "/DRepoRoot=$root" "/DOutputDir=$root\dist" packaging\windows\DrumBlend.iss
-          if ($canSign) {
-            Get-ChildItem dist\*.exe | ForEach-Object {
-              signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfxPath /p $env:WIN_CERT_PASSWORD $_.FullName
-            }
-            Remove-Item -Force $pfxPath
+          if ("${{ steps.win_sign.outputs.mode }}" -eq "pfx") {
+            & packaging\windows\sign_windows.ps1 -Files @("dist\*.exe") -RequireSigning
+          }
+
+      - name: Sign & verify Windows installer (Azure Trusted Signing)
+        if: runner.os == 'Windows' && env.RELEASE_BUILD == 'true' && steps.win_sign.outputs.mode == 'azure'
+        uses: azure/trusted-signing-action@v0.5.7
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_TRUSTED_SIGNING_PROFILE }}
+          files-folder: dist
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify Azure Trusted Signing signature
+        if: runner.os == 'Windows' && env.RELEASE_BUILD == 'true' && steps.win_sign.outputs.mode == 'azure'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          Get-ChildItem dist\*.exe | ForEach-Object {
+            signtool verify /pa /v $_.FullName | Out-Null
+            Write-Output "Verified OK: $($_.FullName)"
           }
 
       - name: Package macOS installer (release tags)

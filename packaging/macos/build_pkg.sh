@@ -47,6 +47,7 @@ sign_binary() {
     else
       codesign --force --deep --options runtime --timestamp --sign "${APPLE_APP_CERT}" "${target}"
     fi
+    codesign --verify --deep --strict --verbose=2 "${target}"
   fi
 }
 
@@ -148,6 +149,7 @@ if [[ -n "${APPLE_INSTALLER_CERT:-}" ]]; then
   else
     productsign --timestamp --sign "${APPLE_INSTALLER_CERT}" "${UNSIGNED_PKG}" "${FINAL_PKG}"
   fi
+  pkgutil --check-signature "${FINAL_PKG}"
 else
   cp "${UNSIGNED_PKG}" "${FINAL_PKG}"
 fi
@@ -160,6 +162,7 @@ if [[ -n "${APPLE_NOTARY_KEY:-}" && -n "${APPLE_NOTARY_KEY_ID:-}" && -n "${APPLE
     --issuer "${APPLE_NOTARY_ISSUER}" \
     --wait
   xcrun stapler staple "${FINAL_PKG}"
+  xcrun stapler validate "${FINAL_PKG}"
 fi
 
 echo "Built ${FINAL_PKG}"

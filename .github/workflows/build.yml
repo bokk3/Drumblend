@@ -140,20 +140,20 @@ jobs:
           "mode=$mode" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Output "Windows signing mode: $mode"
 
-      - name: Sign Windows binaries (Azure Trusted Signing)
+      - name: Sign Windows binaries (Azure Artifact Signing)
         if: runner.os == 'Windows' && env.RELEASE_BUILD == 'true' && steps.win_sign.outputs.mode == 'azure'
-        uses: azure/trusted-signing-action@v0.5.7
+        uses: azure/artifact-signing-action@v2.0.0
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
           azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
           endpoint: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
-          trusted-signing-account-name: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          signing-account-name: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ secrets.AZURE_TRUSTED_SIGNING_PROFILE }}
           files: |
-            build/${{ env.TARGET_NAME }}_artefacts/${{ env.BUILD_TYPE }}/VST3/${{ env.PRODUCT_NAME }}.vst3/Contents/x86_64-win/${{ env.PRODUCT_NAME }}.vst3
-            build/${{ env.TARGET_NAME }}_artefacts/${{ env.BUILD_TYPE }}/Standalone/${{ env.PRODUCT_NAME }}.exe
-            build/drumblend-import_artefacts/${{ env.BUILD_TYPE }}/drumblend-import.exe
+            ${{ github.workspace }}/build/${{ env.TARGET_NAME }}_artefacts/${{ env.BUILD_TYPE }}/VST3/${{ env.PRODUCT_NAME }}.vst3/Contents/x86_64-win/${{ env.PRODUCT_NAME }}.vst3
+            ${{ github.workspace }}/build/${{ env.TARGET_NAME }}_artefacts/${{ env.BUILD_TYPE }}/Standalone/${{ env.PRODUCT_NAME }}.exe
+            ${{ github.workspace }}/build/drumblend-import_artefacts/${{ env.BUILD_TYPE }}/drumblend-import.exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
@@ -185,17 +185,17 @@ jobs:
             & packaging\windows\sign_windows.ps1 -Files @("dist\*.exe") -RequireSigning
           }
 
-      - name: Sign & verify Windows installer (Azure Trusted Signing)
+      - name: Sign & verify Windows installer (Azure Artifact Signing)
         if: runner.os == 'Windows' && env.RELEASE_BUILD == 'true' && steps.win_sign.outputs.mode == 'azure'
-        uses: azure/trusted-signing-action@v0.5.7
+        uses: azure/artifact-signing-action@v2.0.0
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
           azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
           endpoint: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
-          trusted-signing-account-name: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          signing-account-name: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ secrets.AZURE_TRUSTED_SIGNING_PROFILE }}
-          files-folder: dist
+          files-folder: ${{ github.workspace }}/dist
           files-folder-filter: exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com

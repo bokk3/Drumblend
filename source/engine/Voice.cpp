@@ -40,6 +40,7 @@ void Voice::start (const VoiceStart& p) noexcept
     fading = false;
     fadeGain = 1.0f;
     fadeStep = 0.0f;
+    gainsFrozen = false;
 
     const auto attackSamples = p.attackMs * 0.001 * p.sampleRate;
     if (attackSamples >= 1.0)
@@ -59,6 +60,15 @@ void Voice::start (const VoiceStart& p) noexcept
     releaseCoefficient = coefficientFor (std::max (0.001f, p.releaseMs) * 0.001, p.sampleRate);
 
     sound->activeVoices.fetch_add (1, std::memory_order_relaxed);
+}
+
+void Voice::freezeGains (const std::array<GainRamp, 8>& ramps) noexcept
+{
+    if (gainsFrozen)
+        return;
+    for (size_t s = 0; s < frozenGains.size(); ++s)
+        frozenGains[s].snap (ramps[s].valueAt (ramps[s].elapsed));
+    gainsFrozen = true;
 }
 
 void Voice::release() noexcept

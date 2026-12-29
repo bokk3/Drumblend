@@ -8,6 +8,7 @@
 #include <juce_data_structures/juce_data_structures.h>
 #include <juce_events/juce_events.h>
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstddef>
 #include <mutex>
@@ -122,6 +123,7 @@ public:
 
     // Pads.
     juce::Result assignSound (int pad, const juce::File& libraryRoot, const juce::String& soundId);
+    int assignSounds (const juce::File& libraryRoot, const std::vector<std::pair<int, juce::String>>& assignments);
     void clearPad (int pad);
     PadStatus getPadStatus (int pad) const;
     juce::Array<int> getPadNotes (int pad) const;
@@ -263,8 +265,12 @@ private:
     bool keepsAudioLocked (int pad, const juce::ValueTree& previousPad, const juce::ValueTree& newPad, bool isNewKit,
                            bool purgeChanged, engine::StorageFormat loadFormat) const;
     size_t estimateNewBytesLocked (const juce::ValueTree& targetKit, engine::StorageFormat fmt, int maxRr,
-                                   const std::array<bool, engine::numPads>& skipPads);
+                                   const std::array<bool, engine::numPads>& skipPads, bool allowDiskRead = true);
     size_t estimateLoadBytes (const juce::ValueTree& newKit, bool isNewKit, engine::StorageFormat fmt, int maxRr);
+    size_t totalReservedBytes() const noexcept;
+    size_t totalReservedBytesLocked() const noexcept;
+    const library::SoundDefinition*
+    cachedSoundDefinitionLocked (const juce::File& root, const library::IndexEntry& entry, bool allowDiskRead = true);
     void loadHeldPads (engine::StorageFormat loadFormat, int loadMaxRr);
     juce::Result assignSoundNow (int pad, const juce::File& libraryRoot, const juce::String& soundId,
                                  engine::StorageFormat loadFormat, int loadMaxRr);
@@ -291,10 +297,13 @@ private:
     std::array<engine::SoundData::Ptr, engine::numPads> loaded;
     std::array<PadStatus, engine::numPads> status;
     std::array<std::uint64_t, engine::numPads> loadTicket {};
+    std::array<size_t, engine::numPads> reservedBytes {}; // estimated bytes for queued background loads (AUD-5)
     std::array<bool, engine::numPads> held {}; // sound not loaded: the over-budget prompt was not accepted (MEM-05)
     std::array<std::atomic<std::uint64_t>, engine::numPads> lastTriggerSeq {};
     std::atomic<std::uint64_t> triggerCounter { 0 };
     std::map<juce::String, LibraryInfo> libraries;
+    std::map<juce::String, library::SoundDefinition>
+        soundDefinitions; // cached manifests to avoid repeat disk I/O (AUD-7)
     std::map<juce::String, std::map<juce::String, juce::String>> fingerprints; // library root -> fingerprint -> sound
     juce::StringArray knownFolders;
     juce::String resolveMessage;
@@ -323,7 +332,7 @@ private:
     std::condition_variable idleCv;
     juce::ThreadPool loader { juce::ThreadPoolOptions {}
                                   .withThreadName ("DrumBlend loader")
-                                  .withNumberOfThreads (2)
+                                  .withNumberOfThreads (std::clamp (juce::SystemStats::getNumCpus() - 1, 2, 8))
                                   .withDesiredThreadPriority (juce::Thread::Priority::low) };
 };
 

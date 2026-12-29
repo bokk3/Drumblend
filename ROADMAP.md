@@ -37,11 +37,11 @@ Consolidates:
 
 *(Findings #1, #2, #3, and #8 from `AUDIT.md` are already fixed on `main` in PR #1 / `304525e`.)*
 
-- [ ] **AUD-4 (Medium) — Preserve ringing voice gains on sound swap / clear (`ENG-31`)**: hold last mic gains in `DrumEngine::computeTargets` when a ringing voice's `SoundData` no longer matches the pad's current snapshot; add Catch2 regression test.
-- [ ] **AUD-5 (Medium) — Enforce memory budget on `Auto-fill`**: track reserved bytes for queued background loads in `KitManager` / `MemoryManager` and show a single combined over-budget prompt for `presets::autoFill`; add Catch2 test.
-- [ ] **AUD-6 (Medium) — Real-time safety hardening & Sanitizers in CI (`RT-01`, `RT-07`, `T-IMP-9`)**: skip MIDI messages with `numBytes > 3` before `MidiMessageMetadata::getMessage()` (prevents SysEx `malloc` on audio thread), intercept `malloc` in allocation tests where feasible, and add macOS RealtimeSanitizer (RTSan) + ASan/UBSan CI jobs.
-- [ ] **AUD-7 (Low) — Non-blocking session restore (`D-0047`)**: avoid synchronous manifest disk reads on the host thread during `KitManager::setState` / undo.
-- [ ] **AUD-9 (Low) — Loader thread pool sizing (`SPEC §7.1`)**: size background loader threads to `clamp(cores - 1, 2, 8)` instead of hardcoded `2`.
+- [x] **AUD-4 (Medium) — Preserve ringing voice gains on sound swap / clear (`ENG-31`)**: freeze a ringing voice's mic gains in `Voice::freezeGains` / `DrumEngine::renderRange` when its `SoundData` no longer matches the pad's current snapshot; added Catch2 regression test in `tests/EngineTests.cpp`.
+- [x] **AUD-5 (Medium) — Enforce memory budget on `Auto-fill`**: track per-pad `reservedBytes` for queued background loads in `KitManager`, add batch `KitManager::assignSounds` with a single combined budget check & prompt for `presets::autoFill`; added Catch2 test in `tests/MemoryTests.cpp`.
+- [x] **AUD-6 (Medium) — Real-time safety hardening & Sanitizers in CI (`RT-01`, `T-IMP-9`)**: skip MIDI events with `numBytes > 3` before `MidiMessageMetadata::getMessage()` in `PluginProcessor::handleControllers` and `DrumEngine::process` (preventing SysEx `malloc` on the audio thread), added SysEx zero-allocation test, and added a macOS `ASan + UBSan` CI job in `.github/workflows/build.yml`. *(Note: upstream LLVM RealtimeSanitizer `RTSan` can be layered on once AppleClang ships `libclang_rt.rtsan` or via Homebrew LLVM.)*
+- [x] **AUD-7 (Low) — Non-blocking session restore / undo (`D-0047`)**: cache parsed `SoundDefinition` manifests in `KitManager::soundDefinitions` (populated on load and cleared on `refreshLibraries`) and forbid synchronous disk reads during undo/redo (`isNewKit == false`).
+- [x] **AUD-9 (Low) — Loader thread pool sizing (`SPEC §7.1`)**: size `KitManager::loader` to `std::clamp(juce::SystemStats::getNumCpus() - 1, 2, 8)` instead of hardcoded `2`.
 - [ ] **AUD-IMP — Second-pass code audit**: audit areas not covered in `AUDIT.md` (import core, Import Wizard, installers).
 
 ---

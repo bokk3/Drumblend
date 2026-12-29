@@ -287,7 +287,9 @@ void DrumEngine::process (const OutputBuses& outputs, int numSamples, const juce
             renderRange (outputs, position, eventPosition - position, quality);
             position = eventPosition;
         }
-        handle (metadata.getMessage());
+        // RT-01: skip SysEx / messages > 3 bytes before getMessage(), which calls malloc for > 8 bytes.
+        if (metadata.numBytes > 0 && metadata.numBytes <= 3)
+            handle (metadata.getMessage());
     }
     if (position < numSamples)
         renderRange (outputs, position, numSamples - position, quality);
@@ -308,12 +310,20 @@ void DrumEngine::renderRange (const OutputBuses& outputs, int offset, int numSam
 
         // Layers with a playing voice, per pad (bit l = layer l).
         std::array<std::uint32_t, numPads> live {};
+        std::array<std::uint32_t, numPads> liveCurrent {};
         bool anyLive = false;
-        for (const auto& voice : voices)
+        for (auto& voice : voices)
             if (voice.isActive())
             {
-                live[static_cast<size_t> (voice.getPad())] |= 1u << voice.getLayer();
+                const auto p = static_cast<size_t> (voice.getPad());
+                const auto l = static_cast<size_t> (voice.getLayer());
+                live[p] |= 1u << l;
                 anyLive = true;
+                // ENG-31: when a pad's sound changes or clears, ringing voices hold their last mic gains.
+                if (voice.getSound() != snapshot->pads[p].sound.get())
+                    voice.freezeGains (blendGain[p][l]);
+                else
+                    liveCurrent[p] |= 1u << l;
             }
 
         // While nothing plays, the master snaps (like every other gain of a silent channel).
@@ -335,7 +345,7 @@ void DrumEngine::renderRange (const OutputBuses& outputs, int offset, int numSam
                 continue;
             setPadTargets (p, muteSolo, false);
             for (int l = 0; l < maxLayers; ++l)
-                if ((live[static_cast<size_t> (p)] & (1u << l)) != 0)
+                if ((liveCurrent[static_cast<size_t> (p)] & (1u << l)) != 0)
                 {
                     computeTargets (p, l, targets);
                     auto& ramps = blendGain[static_cast<size_t> (p)][static_cast<size_t> (l)];
@@ -364,9 +374,17 @@ void DrumEngine::renderRange (const OutputBuses& outputs, int offset, int numSam
             for (auto& voice : voices)
                 if (voice.isActive() && voice.getPad() == p)
                 {
-                    const auto& ramps = blendGain[static_cast<size_t> (p)][static_cast<size_t> (voice.getLayer())];
-                    for (size_t s = 0; s < ramps.size(); ++s)
-                        gains.ramp[s] = &ramps[s];
+                    if (voice.isGainsFrozen())
+                    {
+                        for (size_t s = 0; s < gains.ramp.size(); ++s)
+                            gains.ramp[s] = &voice.getFrozenGain (s);
+                    }
+                    else
+                    {
+                        const auto& ramps = blendGain[static_cast<size_t> (p)][static_cast<size_t> (voice.getLayer())];
+                        for (size_t s = 0; s < ramps.size(); ++s)
+                            gains.ramp[s] = &ramps[s];
+                    }
                     voice.render (sums, n, gains, quality, envelopeScratch.data(), gainScratch.data());
                 }
 
@@ -400,7 +418,7 @@ void DrumEngine::renderRange (const OutputBuses& outputs, int offset, int numSam
             if (live[static_cast<size_t> (p)] == 0)
                 continue;
             for (int l = 0; l < maxLayers; ++l)
-                if ((live[static_cast<size_t> (p)] & (1u << l)) != 0)
+                if ((liveCurrent[static_cast<size_t> (p)] & (1u << l)) != 0)
                     for (auto& ramp : blendGain[static_cast<size_t> (p)][static_cast<size_t> (l)])
                         advance (ramp, n);
             for (auto& ramp : muteGain[static_cast<size_t> (p)])

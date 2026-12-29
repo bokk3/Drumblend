@@ -572,6 +572,54 @@ TEST_CASE ("ENG-15 and ENG-16: recommended polyphony and pad-level global voice 
     CHECK (out.getMagnitude (0, 600, 1200) > 0.2f);
 }
 
+TEST_CASE ("ENG-31: changing or clearing a pad sound preserves ringing voice tail", "[engine][kit]")
+{
+    TempFolder temp;
+    juce::AudioBuffer<float> tone (1, 12000);
+    for (int i = 0; i < tone.getNumSamples(); ++i)
+        tone.setSample (0, i, static_cast<float> (0.5 * std::sin (2.0 * std::numbers::pi * 400.0 * i / 48000.0)));
+    writeFixture (temp / "lib", 48000.0, { { "a" } }, { { { tone }, 0 } });
+
+    Rig rig;
+    rig.put (0, temp / "lib", "Fixture");
+    rig.settle();
+
+    // Start a long ringing voice on pad 0.
+    const auto startOut = rig.render (256, { { 0, noteOn (36, 127) } });
+    REQUIRE (maxAbs (startOut, 0, 256) > 0.2f);
+    REQUIRE (rig.processor.getEngine().getActiveVoiceCount() == 1);
+
+    // Clear the pad while the voice is ringing: the tail must hold its last gains well past the 10 ms ramp (480 smp).
+    rig.processor.getKit().clearPad (0);
+    const auto tailOut = rig.render (4000, {});
+    CHECK (maxAbs (tailOut, 1000, 2500) > 0.2f);
+    CHECK (rig.processor.getEngine().getActiveVoiceCount() == 1);
+}
+
+TEST_CASE ("RT-01: incoming SysEx messages do not allocate on the audio thread", "[engine][rt]")
+{
+    Rig rig;
+    rig.put (0, "Kick_Deep");
+    rig.settle();
+
+    juce::AudioBuffer<float> block (rig.processor.getTotalNumOutputChannels(), 256);
+    std::array<std::uint8_t, 64> sysexPayload {};
+    sysexPayload.fill (0x42);
+    const auto sysex =
+        juce::MidiMessage::createSysExMessage (sysexPayload.data(), static_cast<int> (sysexPayload.size()));
+
+    juce::MidiBuffer midi;
+    midi.addEvent (sysex, 0);
+    midi.addEvent (noteOn (36, 110), 16);
+
+    allocations::beginCounting();
+    rig.processor.processBlock (block, midi);
+    const auto allocs = allocations::endCounting();
+
+    CHECK (allocs == 0);
+    CHECK (block.getMagnitude (0, 0, 256) > 0.01f);
+}
+
 TEST_CASE ("Benchmark: CPU load of 32 voices x 3 mics (SPEC 15.2)", "[.benchmark]")
 {
     for (const auto quality : { engine::InterpolationQuality::standard, engine::InterpolationQuality::high })

@@ -91,6 +91,10 @@ public:
     int getPad() const noexcept { return pad; }
     int getLayer() const noexcept { return layer; }
     int getNote() const noexcept { return note; }
+    const SoundData* getSound() const noexcept { return sound; }
+    bool isGainsFrozen() const noexcept { return gainsFrozen; }
+    void freezeGains (const std::array<GainRamp, 8>& ramps) noexcept;
+    const GainRamp& getFrozenGain (size_t slotIndex) const noexcept { return frozenGains[slotIndex]; }
     std::uint64_t getAge() const noexcept { return age; }
     float getFadeGain() const noexcept { return fadeGain; }
     float loudness() const noexcept { return level * fadeGain * loudestGain; }
@@ -145,5 +149,8 @@ private:
     bool fading = false;
     float fadeGain = 1.0f;
     float fadeStep = 0.0f;
+
+    bool gainsFrozen = false;
+    std::array<GainRamp, 8> frozenGains {};
 };
 } // namespace drumblend::engine

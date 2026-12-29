@@ -348,7 +348,7 @@ void ImportWizard::updateButtons()
 // ---------------------------------------------------------------------------------------------------------------------
 juce::Rectangle<int> ImportWizard::panel() const
 {
-    return getLocalBounds().reduced (12);
+    return getLocalBounds().reduced (8);
 }
 
 juce::Rectangle<int> ImportWizard::stepBar() const
@@ -365,7 +365,8 @@ juce::Rectangle<int> ImportWizard::stepBounds (int index) const
 
 void ImportWizard::paint (juce::Graphics& g)
 {
-    g.fillAll (juce::Colours::black.withAlpha (0.68f));
+    // Opaque obsidian canvas so the underlying status bar never bleeds half-sliced under the wizard card.
+    g.fillAll (theme::bg0);
     theme::drawCard (g, panel().toFloat(), theme::radius + 2.0f);
 
     g.setColour (theme::accentBright);

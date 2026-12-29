@@ -2582,6 +2582,7 @@ public:
         trimSpec.name = strings::trimLabel;
         trimSpec.range = { -18.0f, 18.0f, 0.1f };
         trimSpec.defaultValue = cal.trimDb;
+        trimSpec.bipolar = true;
         trimSpec.get = [overrideOf, base, value = cal.trimDb] { return overrideOf (base + "trimDb", value); };
         trimSpec.set = [&s, id = sound.id, base, changed] (float v)
         {
@@ -2597,6 +2598,7 @@ public:
         offsetSpec.name = strings::offsetLabel;
         offsetSpec.range = { -480.0f, 480.0f, 0.01f };
         offsetSpec.defaultValue = static_cast<float> (cal.alignSamples);
+        offsetSpec.bipolar = true;
         offsetSpec.get = [overrideOf, base, value = static_cast<float> (cal.alignSamples)]
         { return overrideOf (base + "alignSamples", value); };
         offsetSpec.set = [&s, id = sound.id, base, changed] (float v)
@@ -2874,6 +2876,7 @@ void ReviewPage::refreshHitCorrection()
     offSpec.name = strings::hitOffsetLabel;
     offSpec.range = { -480.0f, 480.0f, 0.1f };
     offSpec.defaultValue = static_cast<float> (baseline.startOffset);
+    offSpec.bipolar = true;
     offSpec.get = [overrideOf, base, value = static_cast<float> (baseline.startOffset)]
     { return overrideOf (base + "startOffset", value); };
     offSpec.set = [this, soundId, base, changed] (float v)
@@ -2889,6 +2892,7 @@ void ReviewPage::refreshHitCorrection()
     gainSpec.name = strings::hitGainLabel;
     gainSpec.range = { -12.0f, 12.0f, 0.1f };
     gainSpec.defaultValue = baseline.gainDb;
+    gainSpec.bipolar = true;
     gainSpec.get = [overrideOf, base, value = baseline.gainDb] { return overrideOf (base + "gainDb", value); };
     gainSpec.set = [this, soundId, base, changed] (float v)
     {
@@ -2903,6 +2907,7 @@ void ReviewPage::refreshHitCorrection()
     dcSpec.name = strings::hitDcLabel;
     dcSpec.range = { -0.5f, 0.5f, 0.001f };
     dcSpec.defaultValue = baseline.dc;
+    dcSpec.bipolar = true;
     dcSpec.get = [overrideOf, base, value = baseline.dc] { return overrideOf (base + "dc", value); };
     dcSpec.set = [this, soundId, base, changed] (float v)
     {

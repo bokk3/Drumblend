@@ -1,0 +1,64 @@
+# DrumBlend Roadmap & Task List
+
+Living engineering & product roadmap for **DrumBlend** (`v0.2.0-studio.2` -> `v0.3.0-studio` -> `v1.0.0` & multi-studio white-label licensing).
+
+Consolidates:
+- Visual & UX audit findings across all 16 UI views (`docs/screenshots/`)
+- Remaining engine, memory, and real-time findings from `AUDIT.md`
+- White-label licensing & signing milestones (`docs/WHITE_LABEL.md`)
+- Release gates from `SPEC.md` §18.4 and `docs/HOST_TESTS.md`
+
+---
+
+## Phase 1 — Visual & UX Polish (UI Audit)
+
+### Batch 1 — High-priority visual fixes (`completed on feat/roadmap-and-ui-batch-1`)
+- [x] **UI-1 — Header Master Meter labelling** (`source/gui/Header.cpp`): add an explicit `OUT` caption next to the header master meter so it is never mistaken for a RAM usage bar under `RAM 6 MB/7.9 GB`.
+- [x] **UI-2 — Mixer console alignment & polish** (`source/gui/MixerView.cpp`): align `Pan`, `Ø M S`, and `0.0 dB` faders across all 16 pad strips using a shared `maxRackHeight` when `Mics` is enabled; fix `"mics"` -> `"Mics"` capitalization.
+- [x] **UI-3 — Bipolar sliders in Wizard Step 7** (`source/gui/WizardPages.cpp`, `source/gui/Controls.cpp`): set `spec.bipolar = true` on `Trim`, `Offset`, `Hit offset`, `Hit gain`, and `DC` so `0` renders from the centre instead of a 50% filled bar from the left, with a subtle centre zero-tick.
+- [x] **UI-4 — Import Wizard modal coverage** (`source/gui/ImportWizard.cpp`): eliminate the half-sliced status bar bleeding underneath the bottom 12 px of the Import Wizard overlay.
+- [x] **UI-5 — Contrast on bright amber bars & `Conf` pills** (`source/gui/Controls.cpp`): deepen horizontal bar fill with a luminous top rim so white labels & tabular readouts stay high-contrast across amber/cyan/pink fills.
+
+### Batch 2 — Medium-priority usability & minimum-size polish
+- [ ] **UI-6 — Minimum window size (`1000×640`) truncation fixes** (`source/gui/KitView.cpp`, `source/gui/VelocityMap.cpp`): shorten `"Choke ms"` -> `"Choke"` when narrow so it never collides with `"Release"`; tighten `VelocityMap` header hint below 1100 px and prevent the velocity value badge from overlapping the bottom border of the active layer bar.
+- [ ] **UI-7 — `Decay = Off` ring & `VelocityMap` hit-flash** (`source/gui/Controls.cpp`, `source/gui/VelocityMap.cpp`): suppress/mute the luminous value arc when a knob represents `Off`; paint the velocity hit-flash behind the mic bar (or as a border glow) so cyan/amber mic colours stay crisp.
+- [ ] **UI-8 — Wizard Step 3 column headers & Step 8 primary CTA** (`source/gui/WizardPages.cpp`): add column headers (`ID`, `Name`, `Short`, `Role`, `Blend`) on `MicsPage`, disable `^` on row 0, and style `Start` on `WritePage` with the primary luminous amber accent.
+- [ ] **UI-9 — Align View controls & vertical space** (`source/gui/AlignView.cpp`): add concise captions (`Layer`, `Take`, `Ref`) to top controls, show active toggle state on `A: aligned` / `B: as recorded`, and expand waveform lane height to eliminate the dead space below `SUM`.
+- [ ] **UI-10 — Secondary view polish & clean screenshots** (`WizardPages.cpp`, `SettingsPanel.cpp`, `BrowserView.cpp`, `docs/screenshots/`):
+  - Step 4 (`Layers`): add `dB` Y-axis unit, hide `"drag dashed lines"` hint when mode is `File names`, widen `"Order by loudness"` padding and `"Dynamics words"` field.
+  - Step 5 (`Validate`): clean green empty-state when 0 problems found; disable `"Apply recommended fixes"` when nothing needs fixing.
+  - Settings: visual separation / warning styling on destructive `Remove...`, breathing room for `"(applies when the host restarts audio)"`.
+  - Browser: empty-state placeholder text in the preview waveform well before Play.
+  - Regenerate screenshots without local user paths (`C:\Users\Boris\...`).
+
+---
+
+## Phase 2 — Engine, Memory & Real-Time Audit Closure (`AUDIT.md`)
+
+*(Findings #1, #2, #3, and #8 from `AUDIT.md` are already fixed on `main` in PR #1 / `304525e`.)*
+
+- [ ] **AUD-4 (Medium) — Preserve ringing voice gains on sound swap / clear (`ENG-31`)**: hold last mic gains in `DrumEngine::computeTargets` when a ringing voice's `SoundData` no longer matches the pad's current snapshot; add Catch2 regression test.
+- [ ] **AUD-5 (Medium) — Enforce memory budget on `Auto-fill`**: track reserved bytes for queued background loads in `KitManager` / `MemoryManager` and show a single combined over-budget prompt for `presets::autoFill`; add Catch2 test.
+- [ ] **AUD-6 (Medium) — Real-time safety hardening & Sanitizers in CI (`RT-01`, `RT-07`, `T-IMP-9`)**: skip MIDI messages with `numBytes > 3` before `MidiMessageMetadata::getMessage()` (prevents SysEx `malloc` on audio thread), intercept `malloc` in allocation tests where feasible, and add macOS RealtimeSanitizer (RTSan) + ASan/UBSan CI jobs.
+- [ ] **AUD-7 (Low) — Non-blocking session restore (`D-0047`)**: avoid synchronous manifest disk reads on the host thread during `KitManager::setState` / undo.
+- [ ] **AUD-9 (Low) — Loader thread pool sizing (`SPEC §7.1`)**: size background loader threads to `clamp(cores - 1, 2, 8)` instead of hardcoded `2`.
+- [ ] **AUD-IMP — Second-pass code audit**: audit areas not covered in `AUDIT.md` (import core, Import Wizard, installers).
+
+---
+
+## Phase 3 — White-Label Multi-Studio Licensing & Code Signing
+
+- [x] **WL-1 — Parameterise brand identity across CMake & installers** (`9a7812f`, `dd4238a`): `DB_COMPANY_NAME`, `DB_PRODUCT_NAME`, `DB_BUNDLE_ID`, `DB_MANUFACTURER_CODE`, `DB_PLUGIN_CODE`, and Windows `WIN_APP_ID`.
+- [x] **WL-2 — Per-studio signed release workflow** (`9a7812f`): `.github/workflows/studio-release.yml` + `docs/WHITE_LABEL.md` using GitHub Environments and private downloadable delivery bundles.
+- [ ] **WL-3 — Windows Authenticode code signing**: provision a Windows EV/OV code-signing certificate (`WIN_CERT_PFX_BASE64` + `WIN_CERT_PASSWORD`) or migrate Windows signing to Azure Trusted Signing; verify signed `.vst3` + `.exe` + Setup `.exe` SmartScreen posture and switch `require_windows_signing` default to `true`.
+- [ ] **WL-4 — Multi-studio co-installation smoke test**: create two test studio environments, run `studio-release`, and verify both branded plug-ins coexist cleanly in Logic Pro & FL Studio without colliding AU/VST3 IDs, presets, or uninstallers.
+
+---
+
+## Phase 4 — Release Gate (`v0.3.0-studio` -> `v1.0.0`)
+
+- [ ] **REL-1 — Cut `v0.3.0-studio.1` pre-release**: ship PR #1 memory fixes + Phase 1 UI fixes + Phase 2 audit fixes to studio testers.
+- [ ] **REL-2 — Manual DAW host sign-off (`docs/HOST_TESTS.md`)**: Logic Pro (Apple Silicon & Intel) and FL Studio (Windows & macOS) — 16× Stereo Multi-Out fallback, 20× open/close, scaling, MIDI learn, undo, 10-instance memory stress test, Windows <-> macOS project portability & relink.
+- [ ] **REL-3 — Real studio multi-mic sample testing (`SPEC Q5`)**: validate import pipeline, auto-detection, phase alignment, and loudness calibration on 2–3 real client drum kits.
+- [ ] **REL-4 — Import Wizard hallway test (`docs/HOST_TESTS.md`)**: 3 first-time users completing an end-to-end import within the 10-minute target.
+- [ ] **REL-5 — `v1.0.0` launch gate (`SPEC §18.4`)**: confirm JUCE commercial licence tier (`Q20`), final signed & notarised installers on both OSes, and publish `v1.0.0`.

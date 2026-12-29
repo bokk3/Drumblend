@@ -73,13 +73,16 @@ Header::Header (EditorContext& c)
     };
     addAndMakeVisible (*settingsButton);
 
-    for (auto* label : { &cpuLabel, &voicesLabel, &ramLabel })
+    for (auto* label : { &cpuLabel, &voicesLabel, &ramLabel, &outLabel })
     {
         label->setFont (theme::monoFont (10.5f));
         label->setColour (juce::Label::textColourId, theme::textSecondary);
         label->setJustificationType (juce::Justification::centredRight);
         addAndMakeVisible (*label);
     }
+    outLabel.setFont (theme::monoFont (9.5f, true));
+    outLabel.setText ("OUT", juce::dontSendNotification);
+    outLabel.setTooltip (strings::tipMasterMeter);
     cpuLabel.setTooltip (strings::tipCpu);
     voicesLabel.setTooltip (strings::tipVoices);
     ramLabel.setTooltip (strings::tipRam);
@@ -387,6 +390,8 @@ void Header::resized()
     auto statsTop = stats.removeFromTop (getHeight() / 2).withTrimmedTop (8);
     auto statsBottom = stats.withTrimmedBottom (8);
     masterMeter.setBounds (statsBottom.removeFromRight (90).withSizeKeepingCentre (90, 12));
+    statsBottom.removeFromRight (4);
+    outLabel.setBounds (statsBottom.removeFromRight (28));
     ramLabel.setBounds (statsTop.removeFromRight (std::max (112, statsTop.getWidth() * 47 / 100)));
     voicesLabel.setBounds (statsTop.removeFromRight (std::max (74, statsTop.getWidth() * 58 / 100)));
     cpuLabel.setBounds (statsTop);

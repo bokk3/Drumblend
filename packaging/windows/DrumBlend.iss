@@ -8,8 +8,14 @@
 #ifndef AppName
   #define AppName "DrumBlend"
 #endif
+#ifndef TargetName
+  #define TargetName "DrumBlend"
+#endif
 #ifndef CompanyName
   #define CompanyName "ClientCompany"
+#endif
+#ifndef AppId
+  #define AppId "8D6B4F3E-4C12-4A9E-9A51-5B9C3E1E7F01"
 #endif
 #ifndef AppVersion
   #define AppVersion "0.1.0"
@@ -25,7 +31,7 @@
 #endif
 
 [Setup]
-AppId={{8D6B4F3E-4C12-4A9E-9A51-5B9C3E1E7F01}
+AppId={{{#AppId}}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#CompanyName}
@@ -54,11 +60,11 @@ Name: "standalone"; Description: "Standalone Application"; Types: full custom
 Name: "cli"; Description: "Command-line Importer (drumblend-import)"; Types: full custom
 
 [Files]
-; VST3 bundle -> C:\Program Files\Common Files\VST3\DrumBlend.vst3 (SPEC §16.6)
-Source: "{#BuildDir}\DrumBlend_artefacts\Release\VST3\{#AppName}.vst3\*"; DestDir: "{commoncf64}\VST3\{#AppName}.vst3"; Components: vst3; Flags: ignoreversion recursesubdirs createallsubdirs
+; VST3 bundle -> C:\Program Files\Common Files\VST3\<AppName>.vst3 (SPEC §16.6)
+Source: "{#BuildDir}\{#TargetName}_artefacts\Release\VST3\{#AppName}.vst3\*"; DestDir: "{commoncf64}\VST3\{#AppName}.vst3"; Components: vst3; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; Standalone executable -> C:\Program Files\<Company>\<Product>\ (SPEC §16.6)
-Source: "{#BuildDir}\DrumBlend_artefacts\Release\Standalone\{#AppName}.exe"; DestDir: "{app}"; Components: standalone; Flags: ignoreversion
+Source: "{#BuildDir}\{#TargetName}_artefacts\Release\Standalone\{#AppName}.exe"; DestDir: "{app}"; Components: standalone; Flags: ignoreversion
 
 ; CLI importer
 Source: "{#BuildDir}\drumblend-import_artefacts\Release\drumblend-import.exe"; DestDir: "{app}"; Components: cli; Flags: ignoreversion

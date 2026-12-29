@@ -5,6 +5,11 @@
 # Usage:
 #   packaging/macos/build_pkg.sh <version> [build_dir] [output_dir]
 #
+# Optional white-label identity overrides (passed via CI environment/variables):
+#   PRODUCT_NAME          Display & bundle name of the plug-in/app (default: DrumBlend)
+#   BUNDLE_ID             Reverse-DNS bundle identifier (default: com.clientcompany.drumblend)
+#   TARGET_NAME           CMake target name for artefacts directory (default: DrumBlend)
+#
 # Optional signing & notarisation environment variables (never committed; passed via CI secrets):
 #   APPLE_APP_CERT        Developer ID Application certificate identity (signs .vst3, .component, .app, CLI)
 #   APPLE_INSTALLER_CERT  Developer ID Installer certificate identity (signs final .pkg)
@@ -19,11 +24,14 @@ VERSION="${1:-0.1.0}"
 PKG_VERSION="${VERSION%%-*}"
 BUILD_DIR="${2:-build}"
 OUT_DIR="${3:-dist}"
-PRODUCT_NAME="DrumBlend"
-BUNDLE_ID="com.clientcompany.drumblend"
+TARGET_NAME="${TARGET_NAME:-DrumBlend}"
+PRODUCT_NAME="${PRODUCT_NAME:-DrumBlend}"
+BUNDLE_ID="${BUNDLE_ID:-com.clientcompany.drumblend}"
 
-ARTEFACTS="${BUILD_DIR}/${PRODUCT_NAME}_artefacts/Release"
+ARTEFACTS="${BUILD_DIR}/${TARGET_NAME}_artefacts/Release"
 CLI_BIN="${BUILD_DIR}/drumblend-import_artefacts/Release/drumblend-import"
+
+echo "Packaging macOS installer: product='${PRODUCT_NAME}' bundle_id='${BUNDLE_ID}' version='${VERSION}'"
 
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR}"' EXIT

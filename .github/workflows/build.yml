@@ -13,9 +13,7 @@ concurrency:
 
 env:
   BUILD_TYPE: Release
-  PLUGIN_NAME: DrumBlend
-  AU_SUBTYPE: Dbld       # keep in sync with DB_PLUGIN_CODE in CMakeLists.txt
-  AU_MANUFACTURER: Ccmp  # keep in sync with DB_MANUFACTURER_CODE
+  TARGET_NAME: DrumBlend
   CLANG_FORMAT_VERSION: "21.1.8"
 
 jobs:
@@ -47,6 +45,12 @@ jobs:
       # Release tags build what ships: Universal binaries with LTO. Everything else builds the runner's own
       # architecture without LTO, which is several times faster and tests the same code.
       RELEASE_BUILD: ${{ startsWith(github.ref, 'refs/tags/v') }}
+      COMPANY_NAME: ${{ vars.DB_COMPANY_NAME || 'ClientCompany' }}
+      PRODUCT_NAME: ${{ vars.DB_PRODUCT_NAME || 'DrumBlend' }}
+      BUNDLE_ID: ${{ vars.DB_BUNDLE_ID || 'com.clientcompany.drumblend' }}
+      AU_MANUFACTURER: ${{ vars.DB_MANUFACTURER_CODE || 'Ccmp' }}
+      AU_SUBTYPE: ${{ vars.DB_PLUGIN_CODE || 'Dbld' }}
+      WIN_APP_ID: ${{ vars.WIN_APP_ID || '8D6B4F3E-4C12-4A9E-9A51-5B9C3E1E7F01' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -77,6 +81,11 @@ jobs:
           fi
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DDB_COMPANY_NAME="${COMPANY_NAME}" \
+            -DDB_PRODUCT_NAME="${PRODUCT_NAME}" \
+            -DDB_BUNDLE_ID="${BUNDLE_ID}" \
+            -DDB_MANUFACTURER_CODE="${AU_MANUFACTURER}" \
+            -DDB_PLUGIN_CODE="${AU_SUBTYPE}" \
             ${{ matrix.configure }} ${extra}
 
       - name: Build
@@ -96,21 +105,21 @@ jobs:
           set -euo pipefail
           curl -sSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip
           7z x -y -opluginval pluginval.zip > /dev/null
-          ./pluginval/pluginval.exe --strictness-level 10 --skip-gui-tests --validate "build/${PLUGIN_NAME}_artefacts/${BUILD_TYPE}/VST3/${PLUGIN_NAME}.vst3"
+          ./pluginval/pluginval.exe --strictness-level 10 --skip-gui-tests --validate "build/${TARGET_NAME}_artefacts/${BUILD_TYPE}/VST3/${PRODUCT_NAME}.vst3"
 
       - name: pluginval + auval (macOS)
         if: runner.os == 'macOS'
         run: |
           set -euo pipefail
-          ARTEFACTS="build/${PLUGIN_NAME}_artefacts/${BUILD_TYPE}"
+          ARTEFACTS="build/${TARGET_NAME}_artefacts/${BUILD_TYPE}"
           curl -sSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
           unzip -q pluginval.zip
-          ./pluginval.app/Contents/MacOS/pluginval --strictness-level 10 --skip-gui-tests --validate "${ARTEFACTS}/VST3/${PLUGIN_NAME}.vst3"
+          ./pluginval.app/Contents/MacOS/pluginval --strictness-level 10 --skip-gui-tests --validate "${ARTEFACTS}/VST3/${PRODUCT_NAME}.vst3"
           mkdir -p ~/Library/Audio/Plug-Ins/Components
-          cp -R "${ARTEFACTS}/AU/${PLUGIN_NAME}.component" ~/Library/Audio/Plug-Ins/Components/
+          cp -R "${ARTEFACTS}/AU/${PRODUCT_NAME}.component" ~/Library/Audio/Plug-Ins/Components/
           killall -9 AudioComponentRegistrar || true
           auval -v aumu "${AU_SUBTYPE}" "${AU_MANUFACTURER}"
-          ./pluginval.app/Contents/MacOS/pluginval --strictness-level 10 --skip-gui-tests --validate ~/Library/Audio/Plug-Ins/Components/${PLUGIN_NAME}.component
+          ./pluginval.app/Contents/MacOS/pluginval --strictness-level 10 --skip-gui-tests --validate "$HOME/Library/Audio/Plug-Ins/Components/${PRODUCT_NAME}.component"
 
       - name: Package Windows installer (release tags)
         if: runner.os == 'Windows' && env.RELEASE_BUILD == 'true'
@@ -120,23 +129,27 @@ jobs:
           WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           $version = "${{ github.ref_name }}".TrimStart("v")
           $pfxPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
           $canSign = -not [string]::IsNullOrEmpty($env:WIN_CERT_PFX_BASE64) -and -not [string]::IsNullOrEmpty($env:WIN_CERT_PASSWORD)
           if ($canSign) {
-            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WIN_CERT_PFX_BASE64))
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String(($env:WIN_CERT_PFX_BASE64 -replace '\s','')))
             foreach ($bin in @(
-              "build\${{ env.PLUGIN_NAME }}_artefacts\${{ env.BUILD_TYPE }}\VST3\${{ env.PLUGIN_NAME }}.vst3\Contents\x86_64-win\${{ env.PLUGIN_NAME }}.vst3",
-              "build\${{ env.PLUGIN_NAME }}_artefacts\${{ env.BUILD_TYPE }}\Standalone\${{ env.PLUGIN_NAME }}.exe",
-              "build\drumblend-import_artefacts\${{ env.BUILD_TYPE }}\drumblend-import.exe"
+              "build\$($env:TARGET_NAME)_artefacts\$($env:BUILD_TYPE)\VST3\$($env:PRODUCT_NAME).vst3\Contents\x86_64-win\$($env:PRODUCT_NAME).vst3",
+              "build\$($env:TARGET_NAME)_artefacts\$($env:BUILD_TYPE)\Standalone\$($env:PRODUCT_NAME).exe",
+              "build\drumblend-import_artefacts\$($env:BUILD_TYPE)\drumblend-import.exe"
             )) {
               if (Test-Path $bin) {
                 signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfxPath /p $env:WIN_CERT_PASSWORD $bin
               }
             }
+          } else {
+            Write-Output "::warning::Windows code signing skipped (WIN_CERT_PFX_BASE64 / WIN_CERT_PASSWORD not configured); installer will be unsigned."
           }
           $root = (Get-Location).Path
-          iscc "/DAppVersion=$version" "/DBuildDir=$root\build" "/DRepoRoot=$root" "/DOutputDir=$root\dist" packaging\windows\DrumBlend.iss
+          $appId = $env:WIN_APP_ID.Trim('{}')
+          iscc "/DAppName=$env:PRODUCT_NAME" "/DTargetName=$env:TARGET_NAME" "/DCompanyName=$env:COMPANY_NAME" "/DAppId=$appId" "/DAppVersion=$version" "/DBuildDir=$root\build" "/DRepoRoot=$root" "/DOutputDir=$root\dist" packaging\windows\DrumBlend.iss
           if ($canSign) {
             Get-ChildItem dist\*.exe | ForEach-Object {
               signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfxPath /p $env:WIN_CERT_PASSWORD $_.FullName
@@ -189,11 +202,11 @@ jobs:
       - name: Upload artefacts
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.PLUGIN_NAME }}-${{ matrix.name }}
+          name: ${{ env.TARGET_NAME }}-${{ matrix.name }}
           path: |
-            build/${{ env.PLUGIN_NAME }}_artefacts/${{ env.BUILD_TYPE }}/VST3
-            build/${{ env.PLUGIN_NAME }}_artefacts/${{ env.BUILD_TYPE }}/AU
-            build/${{ env.PLUGIN_NAME }}_artefacts/${{ env.BUILD_TYPE }}/Standalone
+            build/${{ env.TARGET_NAME }}_artefacts/${{ env.BUILD_TYPE }}/VST3
+            build/${{ env.TARGET_NAME }}_artefacts/${{ env.BUILD_TYPE }}/AU
+            build/${{ env.TARGET_NAME }}_artefacts/${{ env.BUILD_TYPE }}/Standalone
             build/drumblend-import_artefacts/${{ env.BUILD_TYPE }}
             dist
           if-no-files-found: ignore
@@ -205,19 +218,21 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      PRODUCT_NAME: ${{ vars.DB_PRODUCT_NAME || 'DrumBlend' }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Download Windows artefacts
         uses: actions/download-artifact@v4
         with:
-          name: ${{ env.PLUGIN_NAME }}-Windows
+          name: ${{ env.TARGET_NAME }}-Windows
           path: release-win
 
       - name: Download macOS artefacts
         uses: actions/download-artifact@v4
         with:
-          name: ${{ env.PLUGIN_NAME }}-macOS
+          name: ${{ env.TARGET_NAME }}-macOS
           path: release-mac
 
       - name: Assemble release assets and notes
@@ -250,6 +265,6 @@ jobs:
             PRERELEASE_FLAG="--prerelease"
           fi
           gh release create "${TAG}" release-assets/* \
-            --title "DrumBlend ${TAG}" \
+            --title "${PRODUCT_NAME} ${TAG}" \
             --notes-file release-notes.md \
             ${PRERELEASE_FLAG}

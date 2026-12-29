@@ -1,0 +1,272 @@
+name: studio-release
+
+# Manual white-label / per-studio signed release builder.
+# Reads brand metadata from GitHub Environment Variables (vars.*) and signing credentials
+# from GitHub Environment Secrets (secrets.*), with repository secrets as automatic fallback.
+# Produces private downloadable Actions artefacts (never publishes to public GitHub Releases).
+# See docs/WHITE_LABEL.md for studio onboarding steps.
+
+on:
+  workflow_dispatch:
+    inputs:
+      studio_environment:
+        description: "GitHub Environment name for this studio (e.g. studio-acme)"
+        required: true
+        type: string
+      version:
+        description: "Version string without leading 'v' (e.g. 0.2.0-acme.1)"
+        required: true
+        type: string
+      require_macos_signing:
+        description: "Fail macOS build if Apple signing or notarisation secrets are missing"
+        required: false
+        default: true
+        type: boolean
+      require_windows_signing:
+        description: "Fail Windows build if Authenticode PFX signing secrets are missing"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: studio-release-${{ inputs.studio_environment }}-${{ inputs.version }}
+  cancel-in-progress: false
+
+env:
+  BUILD_TYPE: Release
+  TARGET_NAME: DrumBlend
+
+jobs:
+  build:
+    name: ${{ matrix.name }} (${{ inputs.studio_environment }})
+    environment: ${{ inputs.studio_environment }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            configure: -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
+          - name: macOS
+            os: macos-latest
+            configure: -DCMAKE_OBJC_COMPILER_LAUNCHER=ccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache
+    runs-on: ${{ matrix.os }}
+    env:
+      COMPANY_NAME: ${{ vars.DB_COMPANY_NAME }}
+      PRODUCT_NAME: ${{ vars.DB_PRODUCT_NAME || 'DrumBlend' }}
+      BUNDLE_ID: ${{ vars.DB_BUNDLE_ID }}
+      AU_MANUFACTURER: ${{ vars.DB_MANUFACTURER_CODE }}
+      AU_SUBTYPE: ${{ vars.DB_PLUGIN_CODE || 'Dbld' }}
+      WIN_APP_ID: ${{ vars.WIN_APP_ID }}
+    steps:
+      - name: Validate studio environment variables
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=""
+          for var in COMPANY_NAME BUNDLE_ID AU_MANUFACTURER WIN_APP_ID; do
+            if [[ -z "${!var:-}" ]]; then
+              missing="${missing} ${var}"
+            fi
+          done
+          if [[ -n "${missing}" ]]; then
+            echo "::error::Missing required GitHub Environment variables in '${{ inputs.studio_environment }}':${missing}"
+            echo "Define DB_COMPANY_NAME, DB_BUNDLE_ID, DB_MANUFACTURER_CODE, and WIN_APP_ID (plus optional DB_PRODUCT_NAME, DB_PLUGIN_CODE). See docs/WHITE_LABEL.md."
+            exit 1
+          fi
+          echo "Building studio release '${{ inputs.studio_environment }}' v${{ inputs.version }}:"
+          echo "  Company:           ${COMPANY_NAME}"
+          echo "  Product:           ${PRODUCT_NAME}"
+          echo "  Bundle ID:         ${BUNDLE_ID}"
+          echo "  Manufacturer/Code: ${AU_MANUFACTURER} / ${AU_SUBTYPE}"
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: seanmiddleditch/gha-setup-ninja@v6
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+
+      - name: ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: studio-${{ inputs.studio_environment }}-${{ matrix.name }}-release
+          max-size: 1G
+
+      - name: Configure (Release + LTO + Universal macOS)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DDB_COMPANY_NAME="${COMPANY_NAME}" \
+            -DDB_PRODUCT_NAME="${PRODUCT_NAME}" \
+            -DDB_BUNDLE_ID="${BUNDLE_ID}" \
+            -DDB_MANUFACTURER_CODE="${AU_MANUFACTURER}" \
+            -DDB_PLUGIN_CODE="${AU_SUBTYPE}" \
+            ${{ matrix.configure }}
+
+      - name: Build
+        run: cmake --build build --config ${{ env.BUILD_TYPE }}
+
+      - name: Unit tests
+        run: ctest --test-dir build -C ${{ env.BUILD_TYPE }} --output-on-failure
+
+      - name: pluginval (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -sSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip
+          7z x -y -opluginval pluginval.zip > /dev/null
+          ./pluginval/pluginval.exe --strictness-level 10 --skip-gui-tests --validate "build/${TARGET_NAME}_artefacts/${BUILD_TYPE}/VST3/${PRODUCT_NAME}.vst3"
+
+      - name: pluginval + auval (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          ARTEFACTS="build/${TARGET_NAME}_artefacts/${BUILD_TYPE}"
+          curl -sSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
+          unzip -q pluginval.zip
+          ./pluginval.app/Contents/MacOS/pluginval --strictness-level 10 --skip-gui-tests --validate "${ARTEFACTS}/VST3/${PRODUCT_NAME}.vst3"
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "${ARTEFACTS}/AU/${PRODUCT_NAME}.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          auval -v aumu "${AU_SUBTYPE}" "${AU_MANUFACTURER}"
+          ./pluginval.app/Contents/MacOS/pluginval --strictness-level 10 --skip-gui-tests --validate "$HOME/Library/Audio/Plug-Ins/Components/${PRODUCT_NAME}.component"
+
+      - name: Package & sign Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WIN_CERT_PFX_BASE64: ${{ secrets.WIN_CERT_PFX_BASE64 }}
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+          REQUIRE_WIN_SIGN: ${{ inputs.require_windows_signing }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = "${{ inputs.version }}".TrimStart("v")
+          $pfxPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+          $canSign = -not [string]::IsNullOrEmpty($env:WIN_CERT_PFX_BASE64) -and -not [string]::IsNullOrEmpty($env:WIN_CERT_PASSWORD)
+          if (-not $canSign -and $env:REQUIRE_WIN_SIGN -eq "true") {
+            Write-Error "Windows signing was required, but WIN_CERT_PFX_BASE64 / WIN_CERT_PASSWORD are not set."
+            exit 1
+          }
+          if ($canSign) {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String(($env:WIN_CERT_PFX_BASE64 -replace '\s','')))
+            foreach ($bin in @(
+              "build\$($env:TARGET_NAME)_artefacts\$($env:BUILD_TYPE)\VST3\$($env:PRODUCT_NAME).vst3\Contents\x86_64-win\$($env:PRODUCT_NAME).vst3",
+              "build\$($env:TARGET_NAME)_artefacts\$($env:BUILD_TYPE)\Standalone\$($env:PRODUCT_NAME).exe",
+              "build\drumblend-import_artefacts\$($env:BUILD_TYPE)\drumblend-import.exe"
+            )) {
+              if (Test-Path $bin) {
+                signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfxPath /p $env:WIN_CERT_PASSWORD $bin
+              }
+            }
+          } else {
+            Write-Output "::warning::Windows code signing skipped (WIN_CERT_PFX_BASE64 / WIN_CERT_PASSWORD not configured); installer will be unsigned."
+          }
+          $root = (Get-Location).Path
+          $appId = $env:WIN_APP_ID.Trim('{}')
+          iscc "/DAppName=$env:PRODUCT_NAME" "/DTargetName=$env:TARGET_NAME" "/DCompanyName=$env:COMPANY_NAME" "/DAppId=$appId" "/DAppVersion=$version" "/DBuildDir=$root\build" "/DRepoRoot=$root" "/DOutputDir=$root\dist" packaging\windows\DrumBlend.iss
+          if ($canSign) {
+            Get-ChildItem dist\*.exe | ForEach-Object {
+              signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfxPath /p $env:WIN_CERT_PASSWORD $_.FullName
+            }
+            Remove-Item -Force $pfxPath
+          }
+
+      - name: Package, sign & notarise macOS installer
+        if: runner.os == 'macOS'
+        env:
+          APPLE_APP_CERT: ${{ secrets.APPLE_APP_CERT }}
+          APPLE_APP_CERT_P12_BASE64: ${{ secrets.APPLE_APP_CERT_P12_BASE64 }}
+          APPLE_APP_CERT_PASSWORD: ${{ secrets.APPLE_APP_CERT_PASSWORD }}
+          APPLE_INSTALLER_CERT: ${{ secrets.APPLE_INSTALLER_CERT }}
+          APPLE_INSTALLER_CERT_P12_BASE64: ${{ secrets.APPLE_INSTALLER_CERT_P12_BASE64 }}
+          APPLE_INSTALLER_CERT_PASSWORD: ${{ secrets.APPLE_INSTALLER_CERT_PASSWORD }}
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+          REQUIRE_MAC_SIGN: ${{ inputs.require_macos_signing }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ inputs.version }}"
+          VERSION="${VERSION#v}"
+          if [[ "${REQUIRE_MAC_SIGN}" == "true" ]]; then
+            for s in APPLE_APP_CERT APPLE_APP_CERT_P12_BASE64 APPLE_INSTALLER_CERT APPLE_INSTALLER_CERT_P12_BASE64 APPLE_NOTARY_KEY_BASE64 APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER; do
+              if [[ -z "${!s:-}" ]]; then
+                echo "::error::macOS signing/notarisation was required, but secret ${s} is missing."
+                exit 1
+              fi
+            done
+          fi
+          KEYCHAIN="${RUNNER_TEMP}/build.keychain-db"
+          KEYCHAIN_PASS="drumblend-ci-temp"
+          if [[ -n "${APPLE_APP_CERT_P12_BASE64:-}" || -n "${APPLE_INSTALLER_CERT_P12_BASE64:-}" ]]; then
+            security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN}"
+            security set-keychain-settings -lut 21600 "${KEYCHAIN}"
+            security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN}"
+            security list-keychains -d user -s "${KEYCHAIN}" login.keychain-db
+            security default-keychain -d user -s "${KEYCHAIN}"
+            if [[ -n "${APPLE_APP_CERT_P12_BASE64:-}" ]]; then
+              printf '%s' "${APPLE_APP_CERT_P12_BASE64}" | tr -d '[:space:]' | base64 --decode > "${RUNNER_TEMP}/app.p12"
+              security import "${RUNNER_TEMP}/app.p12" -P "${APPLE_APP_CERT_PASSWORD:-}" -A -T /usr/bin/codesign -T /usr/bin/productsign -T /usr/bin/security -t cert -f pkcs12 -k "${KEYCHAIN}"
+            fi
+            if [[ -n "${APPLE_INSTALLER_CERT_P12_BASE64:-}" ]]; then
+              printf '%s' "${APPLE_INSTALLER_CERT_P12_BASE64}" | tr -d '[:space:]' | base64 --decode > "${RUNNER_TEMP}/installer.p12"
+              security import "${RUNNER_TEMP}/installer.p12" -P "${APPLE_INSTALLER_CERT_PASSWORD:-}" -A -T /usr/bin/codesign -T /usr/bin/productsign -T /usr/bin/security -t cert -f pkcs12 -k "${KEYCHAIN}"
+            fi
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN}"
+            security find-identity -v "${KEYCHAIN}"
+            export APPLE_KEYCHAIN="${KEYCHAIN}"
+          fi
+          if [[ -n "${APPLE_NOTARY_KEY_BASE64:-}" ]]; then
+            printf '%s' "${APPLE_NOTARY_KEY_BASE64}" | tr -d '[:space:]' | base64 --decode > "${RUNNER_TEMP}/notary.p8"
+            export APPLE_NOTARY_KEY="${RUNNER_TEMP}/notary.p8"
+          fi
+          chmod +x packaging/macos/build_pkg.sh
+          packaging/macos/build_pkg.sh "${VERSION}" build dist
+
+      - name: Upload installer artefact
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio-${{ inputs.studio_environment }}-${{ matrix.name }}
+          path: dist
+          if-no-files-found: error
+
+  bundle:
+    name: Assemble private studio delivery bundle
+    needs: [build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows installer
+        uses: actions/download-artifact@v4
+        with:
+          name: studio-${{ inputs.studio_environment }}-Windows
+          path: bundle
+
+      - name: Download macOS installer
+        uses: actions/download-artifact@v4
+        with:
+          name: studio-${{ inputs.studio_environment }}-macOS
+          path: bundle
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd bundle
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload studio delivery bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.studio_environment }}-${{ inputs.version }}-bundle
+          path: bundle
+          retention-days: 30

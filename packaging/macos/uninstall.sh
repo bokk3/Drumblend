@@ -4,7 +4,7 @@
 
 set -euo pipefail
 
-PRODUCT_NAME="DrumBlend"
+PRODUCT_NAME="${1:-${PRODUCT_NAME:-DrumBlend}}"
 
 echo "Removing ${PRODUCT_NAME} binaries (user libraries, presets, settings, and recordings are NOT touched)..."
 sudo rm -rf "/Library/Audio/Plug-Ins/Components/${PRODUCT_NAME}.component"

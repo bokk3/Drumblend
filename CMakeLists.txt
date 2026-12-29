@@ -22,13 +22,24 @@ set(DRUMBLEND_VST3_COPY_DIR "" CACHE PATH
     "Optional VST3 destination for DRUMBLEND_COPY_PLUGIN, e.g. a user-writable folder the DAW scans")
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Product identity. PLACEHOLDERS until branding is decided (SPEC Q11). Frozen forever once a build leaves the team
+# Product identity. Parameterised via CMake cache variables so each licensed studio build can supply its own branding
+# and identifiers without modifying the repository (SPEC Q11). Frozen forever per studio once a build leaves the team
 # (SPEC P-6): changing codes or bundle ID breaks every saved user session.
-set(DB_COMPANY_NAME      "ClientCompany")
-set(DB_PRODUCT_NAME      "DrumBlend")
-set(DB_BUNDLE_ID         "com.clientcompany.drumblend")
-set(DB_MANUFACTURER_CODE "Ccmp") # 4 chars, first upper-case, rest lower-case (AU/GarageBand rule)
-set(DB_PLUGIN_CODE       "Dbld") # 4 chars, exactly one upper-case letter, first position
+set(DB_COMPANY_NAME      "ClientCompany"               CACHE STRING "Company / studio display name (white-label)")
+set(DB_PRODUCT_NAME      "DrumBlend"                   CACHE STRING "Product / plug-in display name (white-label)")
+set(DB_BUNDLE_ID         "com.clientcompany.drumblend" CACHE STRING "macOS reverse-DNS bundle identifier (frozen per studio)")
+set(DB_MANUFACTURER_CODE "Ccmp"                        CACHE STRING "4-char AU/VST3 manufacturer code (>=1 uppercase)")
+set(DB_PLUGIN_CODE       "Dbld"                        CACHE STRING "4-char AU/VST3 plug-in code (first upper, rest lower)")
+
+# Fail fast at configure time if a studio supplies invalid 4-char AU/VST3 codes.
+string(LENGTH "${DB_MANUFACTURER_CODE}" _db_mfr_len)
+if(NOT _db_mfr_len EQUAL 4 OR NOT "${DB_MANUFACTURER_CODE}" MATCHES "^[A-Za-z0-9]{4}$" OR NOT "${DB_MANUFACTURER_CODE}" MATCHES "[A-Z]")
+    message(FATAL_ERROR "DB_MANUFACTURER_CODE must be 4 ASCII alphanumeric chars with at least one uppercase letter (got '${DB_MANUFACTURER_CODE}')")
+endif()
+string(LENGTH "${DB_PLUGIN_CODE}" _db_plg_len)
+if(NOT _db_plg_len EQUAL 4 OR NOT "${DB_PLUGIN_CODE}" MATCHES "^[A-Z][a-z0-9]{3}$")
+    message(FATAL_ERROR "DB_PLUGIN_CODE must be 4 ASCII chars starting with an uppercase letter followed by lowercase/digits (got '${DB_PLUGIN_CODE}')")
+endif()
 
 # ---------------------------------------------------------------------------------------------------------------------
 add_subdirectory(external/JUCE)

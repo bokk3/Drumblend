@@ -32,12 +32,13 @@ set(DB_MANUFACTURER_CODE "Ccmp"                        CACHE STRING "4-char AU/V
 set(DB_PLUGIN_CODE       "Dbld"                        CACHE STRING "4-char AU/VST3 plug-in code (first upper, rest lower)")
 
 # Fail fast at configure time if a studio supplies invalid 4-char AU/VST3 codes.
+# Note: CMake's regex engine does not support {n} quantifiers, so repeat character classes explicitly.
 string(LENGTH "${DB_MANUFACTURER_CODE}" _db_mfr_len)
-if(NOT _db_mfr_len EQUAL 4 OR NOT "${DB_MANUFACTURER_CODE}" MATCHES "^[A-Za-z0-9]{4}$" OR NOT "${DB_MANUFACTURER_CODE}" MATCHES "[A-Z]")
+if(NOT _db_mfr_len EQUAL 4 OR NOT "${DB_MANUFACTURER_CODE}" MATCHES "^[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9]$" OR NOT "${DB_MANUFACTURER_CODE}" MATCHES "[A-Z]")
     message(FATAL_ERROR "DB_MANUFACTURER_CODE must be 4 ASCII alphanumeric chars with at least one uppercase letter (got '${DB_MANUFACTURER_CODE}')")
 endif()
 string(LENGTH "${DB_PLUGIN_CODE}" _db_plg_len)
-if(NOT _db_plg_len EQUAL 4 OR NOT "${DB_PLUGIN_CODE}" MATCHES "^[A-Z][a-z0-9]{3}$")
+if(NOT _db_plg_len EQUAL 4 OR NOT "${DB_PLUGIN_CODE}" MATCHES "^[A-Z][a-z0-9][a-z0-9][a-z0-9]$")
     message(FATAL_ERROR "DB_PLUGIN_CODE must be 4 ASCII chars starting with an uppercase letter followed by lowercase/digits (got '${DB_PLUGIN_CODE}')")
 endif()
 

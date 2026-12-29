@@ -453,10 +453,11 @@ void ValueControl::paint (juce::Graphics& g)
             g.setColour (focus ? theme::accentBright : (hovered ? theme::lineBright : theme::line));
             g.drawEllipse (capBounds, 1.0f);
 
-            // Luminous value arc + subtle outer bloom.
+            // Luminous value arc + subtle outer bloom (suppressed when the parameter reads "Off", e.g. Decay = Off).
             const auto from = source != nullptr && source->isBipolar() ? (start + end) * 0.5f : start;
             const auto angle = start + normalised * (end - start);
-            if (std::abs (angle - from) > 0.005f)
+            const auto isOff = text.equalsIgnoreCase ("Off");
+            if (! isOff && std::abs (angle - from) > 0.005f)
             {
                 juce::Path arc;
                 arc.addCentredArc (centre.x, centre.y, radius, radius, 0.0f, std::min (from, angle),

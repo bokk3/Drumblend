@@ -60,6 +60,7 @@ public:
     void refresh() override;
     bool canContinue (juce::String& why) override;
     juce::String summary() const override;
+    void paint (juce::Graphics&) override;
     void resized() override;
 
 private:
@@ -73,6 +74,7 @@ private:
     juce::TextButton suggestButton { strings::resuggestMics };
     juce::Viewport tokenView, micView;
     juce::Component tokenHolder, micHolder;
+    juce::Rectangle<int> micHeaderArea;
     std::vector<std::unique_ptr<juce::Component>> tokenRows, micRows;
     std::vector<library::RegistryEntry> libraries;
     std::vector<library::MicDefinition> mappedLibraryMics;
@@ -140,6 +142,7 @@ public:
     void refresh() override;
     bool canContinue (juce::String& why) override;
     juce::String summary() const override;
+    void paint (juce::Graphics&) override;
     void resized() override;
 
 private:

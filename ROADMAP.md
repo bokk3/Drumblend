@@ -19,17 +19,17 @@ Consolidates:
 - [x] **UI-4 — Import Wizard modal coverage** (`source/gui/ImportWizard.cpp`): eliminate the half-sliced status bar bleeding underneath the bottom 12 px of the Import Wizard overlay.
 - [x] **UI-5 — Contrast on bright amber bars & `Conf` pills** (`source/gui/Controls.cpp`): deepen horizontal bar fill with a luminous top rim so white labels & tabular readouts stay high-contrast across amber/cyan/pink fills.
 
-### Batch 2 — Medium-priority usability & minimum-size polish
-- [ ] **UI-6 — Minimum window size (`1000×640`) truncation fixes** (`source/gui/KitView.cpp`, `source/gui/VelocityMap.cpp`): shorten `"Choke ms"` -> `"Choke"` when narrow so it never collides with `"Release"`; tighten `VelocityMap` header hint below 1100 px and prevent the velocity value badge from overlapping the bottom border of the active layer bar.
-- [ ] **UI-7 — `Decay = Off` ring & `VelocityMap` hit-flash** (`source/gui/Controls.cpp`, `source/gui/VelocityMap.cpp`): suppress/mute the luminous value arc when a knob represents `Off`; paint the velocity hit-flash behind the mic bar (or as a border glow) so cyan/amber mic colours stay crisp.
-- [ ] **UI-8 — Wizard Step 3 column headers & Step 8 primary CTA** (`source/gui/WizardPages.cpp`): add column headers (`ID`, `Name`, `Short`, `Role`, `Blend`) on `MicsPage`, disable `^` on row 0, and style `Start` on `WritePage` with the primary luminous amber accent.
-- [ ] **UI-9 — Align View controls & vertical space** (`source/gui/AlignView.cpp`): add concise captions (`Layer`, `Take`, `Ref`) to top controls, show active toggle state on `A: aligned` / `B: as recorded`, and expand waveform lane height to eliminate the dead space below `SUM`.
-- [ ] **UI-10 — Secondary view polish & clean screenshots** (`WizardPages.cpp`, `SettingsPanel.cpp`, `BrowserView.cpp`, `docs/screenshots/`):
-  - Step 4 (`Layers`): add `dB` Y-axis unit, hide `"drag dashed lines"` hint when mode is `File names`, widen `"Order by loudness"` padding and `"Dynamics words"` field.
-  - Step 5 (`Validate`): clean green empty-state when 0 problems found; disable `"Apply recommended fixes"` when nothing needs fixing.
-  - Settings: visual separation / warning styling on destructive `Remove...`, breathing room for `"(applies when the host restarts audio)"`.
-  - Browser: empty-state placeholder text in the preview waveform well before Play.
-  - Regenerate screenshots without local user paths (`C:\Users\Boris\...`).
+### Batch 2 — Medium-priority usability & minimum-size polish (`completed on feat/roadmap-and-ui-batch-1`)
+- [x] **UI-6 — Minimum window size (`1000×640`) truncation fixes** (`source/gui/KitView.cpp`, `source/gui/VelocityMap.cpp`): shorten `"Choke ms"` -> `"Choke"` when narrow so it never collides with `"Release"`; tighten `VelocityMap` header hint below 260 px and centre-clamp the live velocity value badge on the needle.
+- [x] **UI-7 — `Decay = Off` ring & `VelocityMap` hit-flash** (`source/gui/Controls.cpp`, `source/gui/VelocityMap.cpp`): suppress the luminous value arc when a knob reads `"Off"`; paint the velocity hit-flash behind the mic bar with a crisp outer border glow so stacked mic colours stay vibrant.
+- [x] **UI-8 — Wizard Step 3 column headers & Step 8 primary CTA** (`source/gui/WizardPages.h`, `source/gui/WizardPages.cpp`): add column headers (`ID`, `Name`, `Short`, `Role`, `Default blend`, `Ref`) on `MicsPage`, and style `Start` on `WritePage` with the primary luminous amber accent.
+- [x] **UI-9 — Align View controls & vertical space** (`source/gui/AlignView.cpp`): clarify top controls (`Take N`, `Ref: <mic>`), show active toggle state on `A: aligned` / `B: as recorded`, and raise waveform row height cap (`110` -> `156`) to use vertical space below `SUM`.
+- [x] **UI-10 — Secondary view polish** (`WizardPages.h`, `WizardPages.cpp`, `SettingsPanel.cpp`, `BrowserView.cpp`):
+  - Step 4 (`Layers`): `dB` Y-axis units, conditional `"drag dashed lines"` hint only in loudness mode, wider `"Order by loudness"` button, wider `"Dynamics words"` editor scrolled to start.
+  - Step 5 (`Validate`): emerald empty-state confirmation card when 0 problems found; disable `"Apply recommended fixes"` when nothing needs fixing.
+  - Settings: coral destructive text tint on `Remove...`, extra breathing room below `"(applies when the host restarts audio)"`.
+  - Browser: muted empty-state placeholder text in the preview waveform well before Play.
+- [ ] **UI-11 — Regenerate clean screenshots** (`docs/screenshots/`): run `DrumBlendTests "[.screenshots]"` after merging Phase 1 so committed screenshots reflect all UI-1..UI-10 fixes and avoid local username paths.
 
 ---
 

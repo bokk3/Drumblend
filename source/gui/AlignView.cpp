@@ -112,9 +112,20 @@ AlignView::AlignView (EditorContext& c)
     playRefButton.setTooltip (strings::tipRefOnly);
     playRefButton.onClick = [this, play] { play (referenceMic, false); };
     playAButton.setTooltip (strings::tipAb);
-    playAButton.onClick = [play] { play (-1, false); };
+    playAButton.setToggleState (true, juce::dontSendNotification);
+    playAButton.onClick = [this, play]
+    {
+        playAButton.setToggleState (true, juce::dontSendNotification);
+        playBButton.setToggleState (false, juce::dontSendNotification);
+        play (-1, false);
+    };
     playBButton.setTooltip (strings::tipAb);
-    playBButton.onClick = [play] { play (-1, true); };
+    playBButton.onClick = [this, play]
+    {
+        playAButton.setToggleState (false, juce::dontSendNotification);
+        playBButton.setToggleState (true, juce::dontSendNotification);
+        play (-1, true);
+    };
 
     FunctionSource::Spec zoomSpec;
     zoomSpec.name = strings::zoom;
@@ -383,9 +394,9 @@ void AlignView::refreshControls()
                                static_cast<int> (l) + 2);
         const auto& layer = sound->layers[static_cast<size_t> (displayedLayer())];
         for (size_t r = 0; r < layer.rr.size(); ++r)
-            takeBox->addItem (juce::String (static_cast<int> (r) + 1), static_cast<int> (r) + 1);
+            takeBox->addItem ("Take " + juce::String (static_cast<int> (r) + 1), static_cast<int> (r) + 1);
         for (size_t m = 0; m < traces.size(); ++m)
-            refBox->addItem (traces[m].name, static_cast<int> (m) + 1);
+            refBox->addItem ("Ref: " + traces[m].name, static_cast<int> (m) + 1);
     }
     layerBox->refresh();
     takeBox->refresh();
@@ -465,7 +476,7 @@ juce::Rectangle<int> AlignView::rowBounds (int row) const
 {
     auto area = rowsArea().withTrimmedTop (16);
     const auto rows = static_cast<int> (traces.size()) + 1;
-    const auto h = std::min (110, area.getHeight() / std::max (1, rows));
+    const auto h = std::min (156, area.getHeight() / std::max (1, rows));
     return { area.getX(), area.getY() + row * h, area.getWidth(), h - 4 };
 }
 
@@ -663,15 +674,15 @@ void AlignView::resized()
     auto row1 = area.removeFromTop (26);
     auto place = [] (juce::Component& comp, juce::Rectangle<int>& row, int width)
     { comp.setBounds (row.removeFromLeft (width).reduced (2, 1)); };
-    place (*padBox, row1, 160);
-    place (*layerBox, row1, 130);
-    place (*takeBox, row1, 70);
-    row1.removeFromLeft (12);
+    place (*padBox, row1, 150);
+    place (*layerBox, row1, 120);
+    place (*takeBox, row1, 90);
+    row1.removeFromLeft (10);
     place (asRecordedButton, row1, 100);
     place (libraryButton, row1, 80);
     place (customButton, row1, 80);
-    row1.removeFromLeft (12);
-    place (*refBox, row1, 110);
+    row1.removeFromLeft (10);
+    place (*refBox, row1, 126);
 
     area.removeFromTop (8);
     auto row2 = area.removeFromTop (26);

@@ -647,6 +647,12 @@ void BrowserView::paint (juce::Graphics& g)
                                 mid - range.getStart() / peak * half + 1.0f);
         }
     }
+    else
+    {
+        g.setColour (theme::textSecondary.withAlpha (0.65f));
+        g.setFont (theme::font (theme::textSmall));
+        g.drawText ("Click Play to preview waveform", waveformArea, juce::Justification::centred, true);
+    }
 }
 
 void BrowserView::resized()
